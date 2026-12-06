@@ -111,6 +111,7 @@ class HistoryStore:
         self._hash_key = hmac.new(key, b"content-hash", hashlib.sha256).digest()
         self._lock = threading.RLock()
         self.data_dir: Path | None = None
+        self._meta_cache: dict[int, dict] = {}
 
     # Opening ---------------------------------------------------------------------
 
@@ -365,18 +366,38 @@ class HistoryStore:
             return self._conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
 
     def list_items(self) -> list[ItemSummary]:
-        """All items, newest first. Items that cannot be decrypted are skipped."""
+        """All items, newest first. Items that cannot be decrypted are skipped.
+        Decrypted metadata never changes after insert, so it is cached per item."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, uid, kind, created_at, copied_at, last_used_at, size, pinned, "
-                "has_formatting, meta FROM items ORDER BY copied_at DESC, id DESC"
+                "has_formatting FROM items ORDER BY copied_at DESC, id DESC"
             ).fetchall()
+            missing = [row[0] for row in rows if row[0] not in self._meta_cache]
+            blobs = {}
+            for start in range(0, len(missing), 500):
+                chunk = missing[start : start + 500]
+                marks = ",".join("?" * len(chunk))
+                blobs.update(
+                    self._conn.execute(
+                        f"SELECT id, meta FROM items WHERE id IN ({marks})",  # noqa: S608
+                        chunk,
+                    ).fetchall()
+                )
+        uids = {row[0]: row[1] for row in rows}
+        for item_id, blob in blobs.items():
+            try:
+                self._meta_cache[item_id] = self._decrypt_meta(uids[item_id], blob)
+            except (CryptoError, ValueError):
+                log.warning("Item %s could not be decrypted; skipped", item_id)
+        alive = set(uids)
+        for stale in [k for k in self._meta_cache if k not in alive]:
+            del self._meta_cache[stale]
+
         items = []
         for row in rows:
-            try:
-                meta = self._decrypt_meta(row[1], row[9])
-            except (CryptoError, ValueError):
-                log.warning("Item %s could not be decrypted; skipped", row[0])
+            meta = self._meta_cache.get(row[0])
+            if meta is None:
                 continue
             items.append(
                 ItemSummary(

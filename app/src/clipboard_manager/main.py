@@ -42,8 +42,9 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = load_settings(paths.settings_file)
     controller = AppController(app, settings, paths)
-    controller.start()
     try:
+        if not controller.start():
+            return 0
         return app.exec()
     finally:
         controller.shutdown()

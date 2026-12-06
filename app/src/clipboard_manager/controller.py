@@ -23,6 +23,7 @@ from clipboard_manager.paths import AppPaths
 from clipboard_manager.settings import Settings, save_settings
 from clipboard_manager.store import ItemSummary
 from clipboard_manager.ui.detail_dialogs import ImageDetailDialog, TextDetailDialog
+from clipboard_manager.ui.first_launch import FirstLaunchDialog
 from clipboard_manager.ui.main_window import MainWindow
 from clipboard_manager.ui.settings_dialog import SettingsContext, SettingsDialog
 from clipboard_manager.win32 import api
@@ -74,6 +75,7 @@ class AppController(QObject):
         self.window.set_search_provider(self.history.search_text)
         self.autostart = Autostart()
         self._removing = False
+        self._list_outdated = True
         self.window.activate_requested.connect(self.activate_item)
         self.window.action_requested.connect(self.item_action)
 
@@ -108,14 +110,20 @@ class AppController(QObject):
 
     # Lifecycle -----------------------------------------------------------------
 
-    def start(self) -> None:
+    def start(self) -> bool:
+        """Start the app. Returns False if the user chose Exit on the first-launch screen."""
         self._apply_appearance()
         try:
             self.autostart.refresh()
         except OSError:
             log.warning("Autostart shortcut could not be updated", exc_info=True)
+        hotkey_ok = self._register_hotkey(
+            self.settings.global_hotkey, notify=self.settings.first_launch_done
+        )
+        if not self.settings.first_launch_done and not self._first_launch(hotkey_ok):
+            log.info("First launch cancelled")
+            return False
         self.tray.show()
-        self._register_hotkey(self.settings.global_hotkey, notify=True)
         self.monitor.start()
         self.history.apply_limits_async()
         self.history.build_index_async()
@@ -130,6 +138,28 @@ class AppController(QObject):
         if not self.settings.start_minimized or not QSystemTrayIcon.isSystemTrayAvailable():
             self.open_history()
         log.info("Started (monitoring %s)", "paused" if self.settings.monitoring_paused else "on")
+        return True
+
+    def _first_launch(self, hotkey_ok: bool) -> bool:
+        dialog = FirstLaunchDialog(self.hotkey.current.text if hotkey_ok else None)
+        dialog.setWindowIcon(self._icon_active)
+        if dialog.exec() != FirstLaunchDialog.DialogCode.Accepted:
+            return False
+        self.settings.first_launch_done = True
+        self.settings.monitoring_paused = not dialog.monitoring_requested()
+        if dialog.autostart_requested():
+            try:
+                self.autostart.enable()
+            except OSError:
+                log.warning("Autostart could not be enabled", exc_info=True)
+        self._save_settings()
+        self._apply_paused_state()
+        shortcut = self.hotkey.current.text if self.hotkey.current else "the tray icon"
+        self._notify(
+            f"{APP_NAME} is running in the system tray. Press {shortcut} to open the history.",
+            delay_ms=500,
+        )
+        return True
 
     def shutdown(self) -> None:
         self._limits_timer.stop()
@@ -146,6 +176,9 @@ class AppController(QObject):
         foreground = win_input.foreground_window()
         if foreground and win_input.window_pid(foreground) != os.getpid():
             self._paste_target = win_input.paste_target_candidate(foreground)
+        if self._list_outdated:
+            self._list_outdated = False
+            self._reload_list()
         self.window.show_on_cursor_screen()
         api.set_foreground_window(int(self.window.winId()))
 
@@ -274,7 +307,7 @@ class AppController(QObject):
                 QSystemTrayIcon.MessageIcon.Warning,
             )
 
-    def refresh_list(self) -> None:
+    def _reload_list(self) -> None:
         try:
             items = self.history.items()
         except Exception:
@@ -282,6 +315,15 @@ class AppController(QObject):
             return
         self._items_by_id = {item.id: item for item in items}
         self.window.set_items(items)
+
+    def refresh_list(self) -> None:
+        # While the window is hidden the list is only marked as outdated; it is loaded when
+        # the window opens, so copying in the background stays cheap.
+        if not self.window.isVisible():
+            self._list_outdated = True
+            return
+        self._list_outdated = False
+        self._reload_list()
 
     def open_settings(self) -> None:
         context = SettingsContext(

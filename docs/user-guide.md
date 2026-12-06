@@ -7,6 +7,12 @@ visible, open the hidden-icons arrow next to the clock.
 
 Starting the EXE again while it is running opens the history window of the running app.
 
+### First start
+The first time, a welcome screen explains what the app does and how your data is
+handled. Choose whether to start clipboard monitoring now and whether to start the app
+with Windows, then press **Start**. Nothing is recorded before you press Start; **Exit**
+closes the app.
+
 ## Opening the history
 - Press **Ctrl+Alt+V** anywhere, or
 - click the tray icon, or
@@ -108,3 +114,12 @@ over the network.
    history, settings, logs and the autostart shortcut, and closes the app.
    Otherwise: tray > **Exit**.
 2. Delete the EXE.
+
+## Troubleshooting
+| Problem | What to do |
+|---|---|
+| The shortcut does not open the history | Another program uses it. Choose another one in Settings > General. |
+| Nothing is recorded | Check that monitoring is not paused (tray icon grey with an orange badge) and that the program is not in Excluded applications. Some programs mark their content as private; it is not recorded on purpose. |
+| Paste does not work in a program | Programs running as administrator do not accept input from normal programs. The item stays on the clipboard; press Ctrl+V. |
+| The app does not start (company policy) | The EXE may be blocked by AppLocker / WDAC. Ask IT for approval (see the IT approval request). |
+| An error message appears | Details are in the log: `%LOCALAPPDATA%\Clipboard Manager\logs`. The log never contains clipboard content. |

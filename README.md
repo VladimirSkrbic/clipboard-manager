@@ -65,3 +65,19 @@ Build intermediates go to `%USERPROFILE%\dev\clipboard-manager-build` and are de
 the end. Only the newest 3 releases are kept in `release/`.
 
 Before starting a new build for testing, close the running app (tray > Exit).
+
+## Maintenance notes
+
+- **Versioning:** bump the patch number in `__init__.py` for every build that is handed
+  over for testing; a running EXE is locked and each version gets its own file name.
+- **Logs:** `%LOCALAPPDATA%\Clipboard Manager\logs` (rotating, 5 x 1 MB). Never log
+  clipboard content.
+- **Store schema:** `SCHEMA_VERSION` in `store.py`. A schema change needs a migration
+  step in `HistoryStore._open`.
+- **Clipboard formats:** the formats that are read are listed in `win32/clipboard.py`;
+  how they become items is decided in `capture.py`.
+- **Tests:** `app/tests/test_clipboard.py` uses the real Windows clipboard (the text on
+  the clipboard is restored afterwards). All other tests run with the offscreen Qt
+  platform.
+- **Dependencies:** pinned in `app/requirements*.txt`. After an upgrade run the full
+  build and check `THIRD-PARTY-NOTICES.md`.

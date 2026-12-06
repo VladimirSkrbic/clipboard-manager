@@ -118,6 +118,24 @@ with `SendInput` (modifier keys still held from the hotkey are released first). 
 target runs elevated while the app does not (UIPI blocks input), or the target cannot be
 activated, the content stays on the clipboard and the user is told to paste manually.
 
+### Reliability
+| Situation | Handling |
+|---|---|
+| Clipboard locked by another program | Reading is retried 6 times (50 ms to 1.6 s, not blocking the UI); writing is retried 10 times (20 ms). |
+| Very fast changes | Updates are debounced (80 ms); only the latest content is read. Not every value can be guaranteed. |
+| Sleep / hibernate | On `WM_POWERBROADCAST` resume the listener is re-attached and the clipboard is checked. |
+| Unexpected termination | SQLite in WAL mode; committed items survive (tested by killing a process mid-session). |
+| Damaged or undecryptable store | Files are renamed to `*.broken-<timestamp>`, a new store starts, the user is notified. |
+| Errors in single operations | Logged; monitoring and processing continue. Unhandled exceptions show a dialog that points to the log. |
+| Unsupported formats | Ignored. |
+| Many items | Item metadata is decrypted once and cached; the list is reloaded only when the window is visible. 10,000 items: list load about 0.2 s cold, search about 10 ms. |
+| Multiple monitors / DPI | The window opens centred on the monitor with the mouse cursor; Qt handles per-monitor DPI. |
+| Second start | The running instance opens its window; the second process exits. |
+
+### First launch
+Until the user confirms the welcome screen, the clipboard listener is not attached, so
+nothing is recorded. Exit on that screen quits without changing any settings.
+
 ### Global hotkey
 `RegisterHotKey` on the hidden window; default `Ctrl+Alt+V`. If registration fails, the
 user is told the shortcut is taken and can pick another one in Settings. While the

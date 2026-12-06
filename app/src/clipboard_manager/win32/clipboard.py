@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import time
 from ctypes import wintypes
 from dataclasses import dataclass, field
 
@@ -251,9 +252,20 @@ def _set_data(fmt: int, data: bytes) -> bool:
     return True  # the system owns the memory now
 
 
+def open_with_retry(hwnd: int, attempts: int = 10, delay: float = 0.02) -> bool:
+    """Another program may hold the clipboard for a moment; try a few times."""
+    for attempt in range(attempts):
+        if try_open(hwnd):
+            return True
+        if attempt < attempts - 1:
+            time.sleep(delay)
+    return False
+
+
 def write_formats(hwnd: int, formats: list[tuple[int | str, bytes]], mark_internal: bool) -> bool:
     """Replace the clipboard content. Format keys are ids or registered names."""
-    if not try_open(hwnd):
+    if not open_with_retry(hwnd):
+        log.warning("Clipboard stayed locked; nothing written")
         return False
     try:
         if not user32.EmptyClipboard():
