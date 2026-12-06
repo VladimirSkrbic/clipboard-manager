@@ -1,0 +1,138 @@
+"""History service: converts and stores snapshots on a worker thread, applies limits and
+puts items back on the clipboard."""
+
+from __future__ import annotations
+
+import logging
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Signal
+
+from clipboard_manager import imaging
+from clipboard_manager.capture import FMT_CSV, FMT_HTML, FMT_PNG, FMT_RTF, FMT_TEXT, build_item
+from clipboard_manager.settings import Settings
+from clipboard_manager.store import HistoryStore, ItemSummary, LimitResult
+from clipboard_manager.win32 import clipboard
+
+log = logging.getLogger(__name__)
+
+RETENTION_SECONDS = {
+    "24h": 24 * 3600,
+    "7d": 7 * 24 * 3600,
+    "30d": 30 * 24 * 3600,
+    "90d": 90 * 24 * 3600,
+    "never": None,
+}
+
+
+class HistoryService(QObject):
+    changed = Signal()
+    storage_over_limit = Signal()  # pinned items alone exceed the storage limit
+
+    def __init__(self, store: HistoryStore, settings: Settings) -> None:
+        super().__init__()
+        self.store = store
+        self.settings = settings
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="history")
+
+    @classmethod
+    def open(cls, data_dir: Path, settings: Settings) -> tuple[HistoryService, bool]:
+        store, was_reset = HistoryStore.open(data_dir)
+        return cls(store, settings), was_reset
+
+    def shutdown(self) -> None:
+        self._executor.shutdown(wait=True, cancel_futures=False)
+        self.store.close()
+
+    # Capture ---------------------------------------------------------------------
+
+    def submit(self, snapshot: clipboard.RawSnapshot) -> Future:
+        return self._executor.submit(self._process, snapshot)
+
+    def _process(self, snapshot: clipboard.RawSnapshot) -> None:
+        try:
+            item, reason = build_item(snapshot, self.settings)
+            if item is None:
+                log.info("Clipboard change not stored: %s", reason)
+                return
+            result = self.store.add(item, time.time(), self.settings.remove_duplicates)
+            log.info(
+                "Clipboard item %s: %s, %d bytes",
+                "moved to top" if result.duplicate else "stored",
+                item.kind,
+                item.size,
+            )
+            self._apply_limits()
+            self.changed.emit()
+        except Exception:
+            log.exception("Processing a clipboard change failed")
+
+    # Limits ----------------------------------------------------------------------
+
+    def _apply_limits(self) -> LimitResult:
+        result = self.store.enforce_limits(
+            now=time.time(),
+            max_items=self.settings.max_items,
+            max_storage_bytes=self.settings.max_storage_mb * 1024 * 1024,
+            retention_seconds=RETENTION_SECONDS[self.settings.retention],
+        )
+        if result.deleted:
+            log.info("Limits applied: %d item(s) deleted", result.deleted)
+        if result.pinned_over_storage:
+            self.storage_over_limit.emit()
+        return result
+
+    def apply_limits_async(self) -> Future:
+        def run() -> None:
+            try:
+                if self._apply_limits().deleted:
+                    self.changed.emit()
+            except Exception:
+                log.exception("Applying limits failed")
+
+        return self._executor.submit(run)
+
+    # Item actions (UI thread) ----------------------------------------------------
+
+    def items(self) -> list[ItemSummary]:
+        return self.store.list_items()
+
+    def clear(self, include_pinned: bool = False) -> int:
+        count = self.store.clear(include_pinned)
+        log.info("History cleared: %d item(s) deleted", count)
+        self.changed.emit()
+        return count
+
+    def copy_to_clipboard(self, item_id: int, hwnd: int, plain_text_only: bool = False) -> bool:
+        formats = self.store.get_formats(item_id, plain_text_only=plain_text_only)
+        if not formats:
+            return False
+        entries: list[tuple[int | str, bytes]] = []
+        if FMT_TEXT in formats:
+            entries.append(
+                (
+                    clipboard.CF_UNICODETEXT,
+                    clipboard.encode_unicode_text(formats[FMT_TEXT].decode()),
+                )
+            )
+        for name, fmt in (
+            (FMT_HTML, clipboard.HTML_FORMAT),
+            (FMT_RTF, clipboard.RTF_FORMAT),
+            (FMT_CSV, clipboard.CSV_FORMAT),
+        ):
+            if name in formats:
+                entries.append((fmt, formats[name] + b"\x00"))
+        if FMT_PNG in formats:
+            entries.append((clipboard.PNG_FORMAT, formats[FMT_PNG]))
+            image = imaging.png_to_image(formats[FMT_PNG])
+            if image is not None:
+                entries.append((clipboard.CF_DIBV5, imaging.image_to_dibv5(image)))
+        ok = clipboard.write_formats(hwnd, entries, mark_internal=True)
+        if ok:
+            self.store.touch(item_id, time.time())
+            self.changed.emit()
+        else:
+            log.warning("Writing to the clipboard failed")
+        return ok

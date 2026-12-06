@@ -1,0 +1,274 @@
+"""Application controller: wires the tray, the window, the global hotkey and the settings."""
+
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QTimer
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+
+from clipboard_manager import APP_NAME, __version__
+from clipboard_manager.actions import AppActions
+from clipboard_manager.history import HistoryService
+from clipboard_manager.icons import make_icon
+from clipboard_manager.monitor import ClipboardMonitor
+from clipboard_manager.paths import AppPaths
+from clipboard_manager.settings import Settings, save_settings
+from clipboard_manager.ui.main_window import MainWindow
+from clipboard_manager.ui.settings_dialog import SettingsDialog
+from clipboard_manager.win32 import api
+from clipboard_manager.win32.hotkey import HotkeyRegistration, parse_hotkey
+from clipboard_manager.win32.message_window import MessageWindow
+from clipboard_manager.win32.single_instance import show_history_message_id
+
+log = logging.getLogger(__name__)
+
+LIMITS_INTERVAL_MS = 60 * 60 * 1000
+STORAGE_WARNING_INTERVAL_S = 60 * 60
+
+
+class AppController(QObject):
+    def __init__(self, app: QApplication, settings: Settings, paths: AppPaths) -> None:
+        super().__init__()
+        self._app = app
+        self.settings = settings
+        self.paths = paths
+        self._icon_active = make_icon(paused=False)
+        self._icon_paused = make_icon(paused=True)
+        app.setWindowIcon(self._icon_active)
+
+        self.actions = AppActions(self)
+        self.actions.open_history.triggered.connect(self.open_history)
+        self.actions.pause_monitoring.triggered.connect(lambda: self.set_paused(True))
+        self.actions.resume_monitoring.triggered.connect(lambda: self.set_paused(False))
+        self.actions.clear_history.triggered.connect(self.clear_history)
+        self.actions.settings.triggered.connect(self.open_settings)
+        self.actions.about.triggered.connect(self.show_about)
+        self.actions.exit.triggered.connect(self.exit)
+
+        self.window = MainWindow(self.actions)
+        self.window.copy_requested.connect(self.copy_item)
+
+        self.tray = QSystemTrayIcon(self._icon_active, self)
+        menu = QMenu()
+        menu.addAction(self.actions.open_history)
+        menu.addSeparator()
+        menu.addAction(self.actions.pause_monitoring)
+        menu.addAction(self.actions.resume_monitoring)
+        menu.addAction(self.actions.clear_history)
+        menu.addSeparator()
+        menu.addAction(self.actions.settings)
+        menu.addSeparator()
+        menu.addAction(self.actions.exit)
+        self._tray_menu = menu
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
+
+        self.messages = MessageWindow()
+        self.hotkey = HotkeyRegistration(self.messages.hwnd)
+        self.messages.on(api.WM_HOTKEY, self._on_hotkey)
+        self.messages.on(show_history_message_id(), lambda _msg: self.open_history())
+
+        self.history, was_reset = HistoryService.open(self._data_dir(), settings)
+        self.history.changed.connect(self.refresh_list)
+        self.history.storage_over_limit.connect(self._warn_storage_over_limit)
+        self._history_was_reset = was_reset
+        self._last_storage_warning = 0.0
+
+        self.monitor = ClipboardMonitor(self.messages, lambda: self.settings.monitoring_paused)
+        self.monitor.snapshot_ready.connect(self.history.submit)
+
+        self._limits_timer = QTimer(self)
+        self._limits_timer.setInterval(LIMITS_INTERVAL_MS)
+        self._limits_timer.timeout.connect(self.history.apply_limits_async)
+
+        self._apply_paused_state()
+
+    # Lifecycle -----------------------------------------------------------------
+
+    def start(self) -> None:
+        self.tray.show()
+        self._register_hotkey(self.settings.global_hotkey, notify=True)
+        self.monitor.start()
+        self.history.apply_limits_async()
+        self._limits_timer.start()
+        self.refresh_list()
+        if self._history_was_reset:
+            self._notify(
+                "The clipboard history could not be opened and was reset. "
+                "The old files were kept in the data folder.",
+                QSystemTrayIcon.MessageIcon.Warning,
+            )
+        if not self.settings.start_minimized or not QSystemTrayIcon.isSystemTrayAvailable():
+            self.open_history()
+        log.info("Started (monitoring %s)", "paused" if self.settings.monitoring_paused else "on")
+
+    def shutdown(self) -> None:
+        self._limits_timer.stop()
+        self.monitor.stop()
+        self.history.shutdown()
+        self.hotkey.unregister()
+        self.messages.close()
+        self.tray.hide()
+
+    # Actions -------------------------------------------------------------------
+
+    def open_history(self) -> None:
+        self.window.show_on_cursor_screen()
+        api.set_foreground_window(int(self.window.winId()))
+
+    def set_paused(self, paused: bool) -> None:
+        if self.settings.monitoring_paused == paused:
+            return
+        self.settings.monitoring_paused = paused
+        if not paused:
+            self.monitor.resync()
+        self._save_settings()
+        self._apply_paused_state()
+        log.info("Monitoring %s", "paused" if paused else "resumed")
+
+    def clear_history(self) -> None:
+        answer = QMessageBox.question(
+            self._dialog_parent(),
+            APP_NAME,
+            "Delete all clipboard history items?\n\nPinned items are kept.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.history.clear(include_pinned=False)
+
+    def copy_item(self, item_id: int) -> None:
+        if not self.history.copy_to_clipboard(item_id, self.messages.hwnd):
+            self._notify("The item could not be copied to the clipboard.")
+            return
+        if self.settings.close_after_select:
+            self.window.hide()
+
+    def refresh_list(self) -> None:
+        try:
+            items = self.history.items()
+        except Exception:
+            log.exception("Loading the history failed")
+            return
+        self.window.set_items(items, self.history.store.get_thumbnail)
+
+    def open_settings(self) -> None:
+        dialog = SettingsDialog(self.settings, self._dialog_parent())
+        # While the dialog is open the shortcut must reach the key editor, not the system.
+        self.hotkey.unregister()
+        try:
+            accepted = dialog.exec() == SettingsDialog.DialogCode.Accepted
+            new_hotkey = dialog.hotkey_text()
+        finally:
+            dialog.deleteLater()
+        changed = accepted and new_hotkey and new_hotkey != self.settings.global_hotkey
+        if changed and self._register_hotkey(new_hotkey, notify=False, show_dialog=True):
+            self.settings.global_hotkey = parse_hotkey(new_hotkey).text
+            self._save_settings()
+            return
+        self._register_hotkey(self.settings.global_hotkey, notify=True)
+
+    def show_about(self) -> None:
+        QMessageBox.about(
+            self._dialog_parent(),
+            f"About {APP_NAME}",
+            f"<b>{APP_NAME}</b> {__version__}<br><br>"
+            "Keeps a local history of what you copy. Data stays on this computer.<br><br>"
+            "Built with Qt for Python (PySide6), licensed under the LGPL v3. "
+            "See THIRD-PARTY-NOTICES.md for details.",
+        )
+
+    def exit(self) -> None:
+        log.info("Exit requested")
+        self._app.quit()
+
+    # Internals -----------------------------------------------------------------
+
+    def _register_hotkey(self, text: str, notify: bool, show_dialog: bool = False) -> bool:
+        try:
+            hotkey = parse_hotkey(text)
+        except ValueError:
+            if show_dialog:
+                QMessageBox.warning(
+                    self._dialog_parent(),
+                    APP_NAME,
+                    f"'{text}' cannot be used as a global shortcut. "
+                    "Use Ctrl, Alt or Win together with a letter, digit or function key.",
+                )
+            return False
+        if self.hotkey.register(hotkey):
+            self.tray.setToolTip(self._tray_tooltip())
+            return True
+        message = (
+            f"The shortcut {hotkey.text} is already used by another application. "
+            "Choose a different shortcut in Settings."
+        )
+        if show_dialog:
+            QMessageBox.warning(self._dialog_parent(), APP_NAME, message)
+        if notify:
+            # Wait a moment so the tray icon exists before the notification is shown.
+            self._notify(message, QSystemTrayIcon.MessageIcon.Warning, delay_ms=1500)
+        self.tray.setToolTip(self._tray_tooltip())
+        return False
+
+    def _notify(
+        self, message: str, icon=QSystemTrayIcon.MessageIcon.Information, delay_ms: int = 0
+    ) -> None:
+        QTimer.singleShot(delay_ms, lambda: self.tray.showMessage(APP_NAME, message, icon, 10_000))
+
+    def _warn_storage_over_limit(self) -> None:
+        now = time.monotonic()
+        if (
+            self._last_storage_warning
+            and now - self._last_storage_warning < STORAGE_WARNING_INTERVAL_S
+        ):
+            return
+        self._last_storage_warning = now
+        self._notify(
+            "The storage limit is reached and only pinned items are left. "
+            "Unpin or delete items, or raise the limit in Settings.",
+            QSystemTrayIcon.MessageIcon.Warning,
+        )
+
+    def _data_dir(self) -> Path:
+        if self.settings.data_location:
+            return Path(self.settings.data_location)
+        return self.paths.default_data_dir
+
+    def _tray_tooltip(self) -> str:
+        state = "paused" if self.settings.monitoring_paused else "active"
+        hotkey = self.hotkey.current.text if self.hotkey.current else "no shortcut"
+        return f"{APP_NAME} - monitoring {state} ({hotkey})"
+
+    def _apply_paused_state(self) -> None:
+        paused = self.settings.monitoring_paused
+        self.actions.set_paused(paused)
+        self.tray.setIcon(self._icon_paused if paused else self._icon_active)
+        self.tray.setToolTip(self._tray_tooltip())
+        self.window.set_paused(paused)
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.open_history()
+
+    def _on_hotkey(self, msg) -> None:
+        if msg.wParam == HotkeyRegistration.HOTKEY_ID:
+            if self.window.isVisible() and self.window.isActiveWindow():
+                self.window.hide()
+            else:
+                self.open_history()
+
+    def _dialog_parent(self):
+        return self.window if self.window.isVisible() else None
+
+    def _save_settings(self) -> None:
+        try:
+            save_settings(self.paths.settings_file, self.settings)
+        except OSError:
+            log.exception("Settings could not be saved")

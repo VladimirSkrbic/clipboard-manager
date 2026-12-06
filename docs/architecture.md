@@ -1,0 +1,134 @@
+# Architecture
+
+## Overview
+
+Clipboard Manager is a single-process Python 3.13 application with a Qt 6 Widgets UI
+(PySide6-Essentials). Win32 functionality is accessed through `ctypes` (no pywin32). It is
+packaged with PyInstaller as a single EXE and as a portable ZIP.
+
+```
+                +-------------------+
+ Win32 messages |  MessageWindow    |  hidden native window + Qt native event filter
+ ─────────────► |  (WM_HOTKEY,      |
+                |   WM_CLIPBOARD-   |
+                |   UPDATE, ...)    |
+                +---------+---------+
+                          │
+                +---------▼---------+      +----------------+
+                |   AppController   |─────►|  MainWindow    |  history UI
+                |                   |      +----------------+
+                |                   |─────►|  Tray icon     |  QSystemTrayIcon + QMenu
+                |                   |      +----------------+
+                |                   |─────►|  Settings      |  JSON, validated on load
+                +---------+---------+      +----------------+
+                          │
+                +---------▼---------+
+                |  History store    |  SQLite (WAL) + AES-256-GCM, key protected by DPAPI
+                +-------------------+
+```
+
+## Modules
+
+| Module | Responsibility | Status |
+|---|---|---|
+| `main.py` | Entry point: logging, single instance, QApplication, controller | done |
+| `controller.py` | Wires tray, window, hotkey, settings; owns app state | done (phase 1) |
+| `actions.py` | Shared `QAction`s used by both tray menu and window menus | done |
+| `settings.py` | Settings dataclass, JSON load with per-field validation, atomic save | done |
+| `paths.py` | Locations under `%LOCALAPPDATA%\Clipboard Manager` | done |
+| `logging_setup.py` | Rotating log (1 MB x 5); never logs clipboard content | done |
+| `errors.py` | Unhandled exceptions → log + dialog pointing to the log | done |
+| `icons.py` | Icons drawn with QPainter; ICO writer used by the build | done |
+| `win32/api.py` | ctypes declarations | done |
+| `win32/single_instance.py` | Named mutex `Local\ClipboardManager.SingleInstance`; wakes the running instance | done |
+| `win32/hotkey.py` | Shortcut parsing, `RegisterHotKey` | done |
+| `win32/message_window.py` | Hidden native window, message dispatch | done |
+| `win32/clipboard.py` | Clipboard listener, reading selected formats, exclusion markers, writing items with the internal marker, source process name | done |
+| `win32/crypto.py` | DPAPI key protection, AES-256-GCM via CNG | done |
+| `monitor.py` | `WM_CLIPBOARDUPDATE` handling: debounce (80 ms), retry while the clipboard is locked (6 attempts, up to 1.6 s), re-attach after sleep | done |
+| `capture.py` | Raw snapshot → history item: kind (text / link / image), settings, size limit | done |
+| `imaging.py` | DIB ↔ QImage (alpha aware), PNG, thumbnails | done |
+| `store.py` | Encrypted SQLite store, dedup, limits, clear | done |
+| `history.py` | Worker thread for conversion and storage; copy back to the clipboard | done |
+| History list / detail views | Model/view list, filters, search, detail dialogs | phase 3 |
+
+## Key decisions
+
+### Clipboard monitoring
+`AddClipboardFormatListener` on the hidden window delivers `WM_CLIPBOARDUPDATE` for every
+clipboard change, no matter how it was made (keyboard, menu, program). No keyboard hooks
+are used, so normal Copy/Paste is not affected.
+
+Only a fixed set of formats is read: `CF_UNICODETEXT`, `HTML Format`, `Rich Text Format`,
+`PNG`, `CF_DIBV5` / `CF_DIB`, `Csv`. Reading every format offered (Excel offers dozens with
+delayed rendering) would be slow and could block the source application.
+
+Content marked as not meant for history is skipped:
+`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`,
+`Clipboard Viewer Ignore`.
+
+The source application is resolved through `GetClipboardOwner` → process id → executable
+name, and left empty when it cannot be identified reliably.
+
+When the app itself writes to the clipboard, it adds a private marker format and remembers
+the clipboard sequence number, so its own change is not recorded again (no loop, no
+duplicates).
+
+### Item rules
+- If the clipboard has text, the item is a text item (or a link when the text is a single
+  URL). HTML, RTF and CSV are kept with it when "Save formatted content" is on. A bitmap
+  that comes with text (for example Excel cells) is not stored, because it is only a
+  rendering of the text.
+- Without text, an image is stored as PNG at its original resolution (the source PNG is
+  kept as-is; DIB data is converted losslessly) together with a 128 px thumbnail.
+- Duplicate detection uses an HMAC over all stored formats, so the same text with and
+  without formatting are different items.
+- Using an item again (copying it back) moves it to the top.
+- Limits run after every new item and every hour: retention period, maximum item count
+  and storage size; pinned items are never deleted automatically. If pinned items alone
+  exceed the storage limit, the user is notified (at most once per hour).
+
+### Storage and encryption
+- SQLite (Python standard library) in WAL mode for crash safety.
+- A random 256-bit data key is protected with DPAPI (`CryptProtectData`, current user
+  scope) and stored next to the database. Item content is encrypted with AES-256-GCM using
+  Windows CNG (`bcrypt.dll`) via ctypes, so no extra crypto library is needed.
+- Only the current Windows user can decrypt the history.
+- Metadata (preview text, source application, dimensions), every format and the thumbnail
+  are encrypted; each blob is bound to its item and field through the GCM associated data.
+- `secure_delete` and incremental vacuum are on, so deleted content does not stay in the
+  file.
+- If the store cannot be opened or decrypted (for example the key file is missing), the
+  old files are renamed to `*.broken-<timestamp>` and a new, empty history is started.
+- Search works on an in-memory index of decrypted text (phase 3).
+
+### Global hotkey
+`RegisterHotKey` on the hidden window; default `Ctrl+Alt+V`. If registration fails, the
+user is told the shortcut is taken and can pick another one in Settings. While the
+Settings dialog is open the hotkey is unregistered so it can be typed into the editor.
+
+### Single instance
+A named mutex in the `Local\` namespace (per session). A second start finds the running
+instance's hidden window by title, grants it foreground rights and posts a registered
+message that opens the history window.
+
+### DPI
+Qt 6 makes the process per-monitor DPI aware (v2) at start-up.
+
+### Files
+| Path | Content |
+|---|---|
+| `%LOCALAPPDATA%\Clipboard Manager\settings.json` | Settings |
+| `%LOCALAPPDATA%\Clipboard Manager\logs\` | Rotating log |
+| `%LOCALAPPDATA%\Clipboard Manager\data\` | History database (default location) |
+
+No registry writes, no services, no network access.
+
+### Packaging
+PyInstaller spec `app/packaging/clipboard_manager.spec`, windowed, `upx=False`,
+manifest `asInvoker`, version resource generated from `__version__`. Unused Qt modules,
+plugins, translations and `opengl32sw.dll` are excluded. `CM_ONEFILE=1` selects the
+single-EXE variant.
+
+Note: the single EXE unpacks itself to `%TEMP%\_MEI*` at start-up. Where AppLocker/WDAC
+blocks DLLs from `%TEMP%`, use the portable ZIP variant from an allowed location.
