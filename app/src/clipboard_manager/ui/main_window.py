@@ -98,6 +98,7 @@ class MainWindow(QMainWindow):
         self.resize(460, 620)
         self._build_menus(actions)
         self._all_items: list[ItemSummary] = []
+        self.minimize_to_tray = True
         self._search_text: Callable[[ItemSummary], str] = lambda item: item.preview.casefold()
 
         central = QWidget(self)
@@ -158,6 +159,7 @@ class MainWindow(QMainWindow):
         self.list.setUniformItemSizes(True)
         self.list.setMouseTracking(True)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context_menu)
         self.list.doubleClicked.connect(self._on_double_click)
@@ -377,6 +379,20 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         self._clock.start()
         self.list.viewport().update()
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.WindowStateChange
+            and self.isMinimized()
+            and self.minimize_to_tray
+        ):
+            # Minimize to the tray: hide instead of leaving a taskbar button.
+            QTimer.singleShot(0, self._hide_minimized)
+
+    def _hide_minimized(self) -> None:
+        self.hide()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
 
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().hideEvent(event)

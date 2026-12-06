@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import shutil
 import time
+from dataclasses import fields, replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer
@@ -12,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from clipboard_manager import APP_NAME, __version__
 from clipboard_manager.actions import AppActions
+from clipboard_manager.appearance import apply_theme
 from clipboard_manager.history import HistoryService
 from clipboard_manager.icons import make_icon
 from clipboard_manager.monitor import ClipboardMonitor
@@ -20,11 +24,13 @@ from clipboard_manager.settings import Settings, save_settings
 from clipboard_manager.store import ItemSummary
 from clipboard_manager.ui.detail_dialogs import ImageDetailDialog, TextDetailDialog
 from clipboard_manager.ui.main_window import MainWindow
-from clipboard_manager.ui.settings_dialog import SettingsDialog
+from clipboard_manager.ui.settings_dialog import SettingsContext, SettingsDialog
 from clipboard_manager.win32 import api
 from clipboard_manager.win32 import input as win_input
 from clipboard_manager.win32.hotkey import HotkeyRegistration, parse_hotkey
 from clipboard_manager.win32.message_window import MessageWindow
+from clipboard_manager.win32.processes import running_window_apps
+from clipboard_manager.win32.shortcut import Autostart
 from clipboard_manager.win32.single_instance import show_history_message_id
 
 log = logging.getLogger(__name__)
@@ -63,8 +69,11 @@ class AppController(QObject):
         self._details: list = []
         self._paste_target = 0
 
-        self.window = MainWindow(self.actions, self.history.store.get_thumbnail)
+        # The store object changes when the data location is moved, so look it up each time.
+        self.window = MainWindow(self.actions, lambda i: self.history.store.get_thumbnail(i))
         self.window.set_search_provider(self.history.search_text)
+        self.autostart = Autostart()
+        self._removing = False
         self.window.activate_requested.connect(self.activate_item)
         self.window.action_requested.connect(self.item_action)
 
@@ -100,6 +109,11 @@ class AppController(QObject):
     # Lifecycle -----------------------------------------------------------------
 
     def start(self) -> None:
+        self._apply_appearance()
+        try:
+            self.autostart.refresh()
+        except OSError:
+            log.warning("Autostart shortcut could not be updated", exc_info=True)
         self.tray.show()
         self._register_hotkey(self.settings.global_hotkey, notify=True)
         self.monitor.start()
@@ -270,23 +284,90 @@ class AppController(QObject):
         self.window.set_items(items)
 
     def open_settings(self) -> None:
-        dialog = SettingsDialog(self.settings, self._dialog_parent())
+        context = SettingsContext(
+            autostart_enabled=self.autostart.is_enabled(),
+            default_data_dir=self.paths.default_data_dir,
+            usage=self.history.usage,
+            clear_history=self.history.clear,
+            remove_all_data=lambda: QTimer.singleShot(0, self.remove_all_data),
+            running_apps=running_window_apps,
+        )
+        dialog = SettingsDialog(self.settings, context, self._dialog_parent())
         # While the dialog is open the shortcut must reach the key editor, not the system.
         self.hotkey.unregister()
         try:
             accepted = dialog.exec() == SettingsDialog.DialogCode.Accepted
             new_hotkey = dialog.hotkey_text()
-            if accepted:
-                dialog.apply_to(self.settings)
-                self._save_settings()
+            new_settings = dialog.result_settings()
+            autostart = dialog.autostart_requested()
         finally:
             dialog.deleteLater()
-        changed = accepted and new_hotkey and new_hotkey != self.settings.global_hotkey
-        if changed and self._register_hotkey(new_hotkey, notify=False, show_dialog=True):
-            self.settings.global_hotkey = parse_hotkey(new_hotkey).text
-            self._save_settings()
+        if not accepted:
+            self._register_hotkey(self.settings.global_hotkey, notify=True)
             return
-        self._register_hotkey(self.settings.global_hotkey, notify=True)
+        self.apply_settings(new_settings, new_hotkey, autostart)
+
+    def apply_settings(self, new: Settings, hotkey_text: str, autostart: bool) -> None:
+        old = replace(self.settings)
+
+        # Global shortcut: keep the old one if the new one cannot be registered.
+        hotkey_changed = bool(hotkey_text) and hotkey_text != old.global_hotkey
+        if hotkey_changed and self._register_hotkey(hotkey_text, notify=False, show_dialog=True):
+            new.global_hotkey = parse_hotkey(hotkey_text).text
+        else:
+            new.global_hotkey = old.global_hotkey
+            self._register_hotkey(old.global_hotkey, notify=not hotkey_changed)
+
+        # Data location: move the files first; keep the old location on failure.
+        if new.data_location != old.data_location:
+            target = Path(new.data_location) if new.data_location else self.paths.default_data_dir
+            try:
+                self.history.relocate(target)
+            except OSError as exc:
+                new.data_location = old.data_location
+                QMessageBox.warning(
+                    self._dialog_parent(),
+                    APP_NAME,
+                    f"The history could not be moved:\n{exc}\n\nThe old location is kept.",
+                )
+
+        # Copy into the shared settings object (the history service reads it too).
+        for f in fields(Settings):
+            setattr(self.settings, f.name, getattr(new, f.name))
+        self._save_settings()
+
+        if new.monitoring_paused != old.monitoring_paused:
+            if not new.monitoring_paused:
+                self.monitor.resync()
+            self._apply_paused_state()
+        self._apply_appearance()
+        self.history.apply_limits_async()
+
+        if autostart != self.autostart.is_enabled():
+            try:
+                self.autostart.enable() if autostart else self.autostart.disable()
+            except OSError as exc:
+                log.warning("Autostart change failed: %s", exc)
+                QMessageBox.warning(
+                    self._dialog_parent(),
+                    APP_NAME,
+                    f"The autostart setting could not be changed:\n{exc}",
+                )
+
+    def remove_all_data(self) -> None:
+        """Delete history, settings, logs and the autostart shortcut, then exit."""
+        log.info("Removing all app data")
+        self._removing = True
+        with contextlib.suppress(OSError):
+            self.autostart.disable()
+        self.monitor.stop()
+        self.history.delete_all_data()
+        logging.shutdown()
+        for handler in list(logging.getLogger().handlers):
+            logging.getLogger().removeHandler(handler)
+        shutil.rmtree(self.paths.root, ignore_errors=True)
+        self.tray.hide()
+        self._app.quit()
 
     def show_about(self) -> None:
         QMessageBox.about(
@@ -384,7 +465,14 @@ class AppController(QObject):
     def _dialog_parent(self):
         return self.window if self.window.isVisible() else None
 
+    def _apply_appearance(self) -> None:
+        apply_theme(self._app, self.settings.theme)
+        self.window.set_compact(self.settings.density == "compact")
+        self.window.minimize_to_tray = self.settings.minimize_to_tray
+
     def _save_settings(self) -> None:
+        if self._removing:
+            return
         try:
             save_settings(self.paths.settings_file, self.settings)
         except OSError:

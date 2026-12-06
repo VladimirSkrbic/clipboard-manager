@@ -193,7 +193,7 @@ class HistoryDelegate(QStyledItemDelegate):
         return 40 if self.compact else 58
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 (Qt API)
-        return QSize(option.rect.width(), self.row_height())
+        return QSize(0, self.row_height())  # the view gives each row its full width
 
     def buttons(self, item: ItemSummary, rect: QRect) -> list[RowButton]:
         specs = [

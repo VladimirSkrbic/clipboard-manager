@@ -3,7 +3,9 @@ puts items back on the clipboard."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import shutil
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -13,7 +15,7 @@ from PySide6.QtCore import QObject, Signal
 from clipboard_manager import imaging
 from clipboard_manager.capture import FMT_CSV, FMT_HTML, FMT_PNG, FMT_RTF, FMT_TEXT, build_item
 from clipboard_manager.settings import Settings
-from clipboard_manager.store import HistoryStore, ItemSummary, LimitResult
+from clipboard_manager.store import DB_NAME, KEY_NAME, HistoryStore, ItemSummary, LimitResult
 from clipboard_manager.win32 import clipboard
 
 log = logging.getLogger(__name__)
@@ -41,6 +43,7 @@ class HistoryService(QObject):
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="history")
         # item id -> case-folded full text; filled on the worker thread
         self._search_index: dict[int, str] = {}
+        self._closed = False
 
     @classmethod
     def open(cls, data_dir: Path, settings: Settings) -> tuple[HistoryService, bool]:
@@ -49,7 +52,67 @@ class HistoryService(QObject):
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=True, cancel_futures=False)
-        self.store.close()
+        if not self._closed:
+            self.store.close()
+            self._closed = True
+
+    def _run_exclusive(self, fn):
+        """Run fn on the worker thread and wait, so nothing else touches the store."""
+        return self._executor.submit(fn).result()
+
+    def relocate(self, new_dir: Path) -> None:
+        """Move the history files to another folder and continue there.
+        Raises OSError (the old location stays in use) if that is not possible."""
+
+        def run() -> None:
+            old_dir = self.store.data_dir
+            if old_dir is not None and new_dir.resolve() == old_dir.resolve():
+                return
+            new_dir.mkdir(parents=True, exist_ok=True)
+            if any((new_dir / name).exists() for name in HistoryStore.file_names()):
+                raise OSError(f"The folder already contains clipboard history files: {new_dir}")
+            self.store.close()
+            moved: list[str] = []
+            try:
+                for name in HistoryStore.file_names():
+                    source = old_dir / name
+                    if source.exists():
+                        shutil.move(str(source), str(new_dir / name))
+                        moved.append(name)
+                self.store, _ = HistoryStore.open(new_dir)
+                log.info("History moved to a new location")
+            except Exception:
+                log.exception("Moving the history failed; moving it back")
+                for name in moved:
+                    with contextlib.suppress(OSError):
+                        shutil.move(str(new_dir / name), str(old_dir / name))
+                self.store, _ = HistoryStore.open(old_dir)
+                raise
+
+        self._run_exclusive(run)
+        self.changed.emit()
+
+    def delete_all_data(self) -> None:
+        """Close the store and delete its files (used when the app data is removed)."""
+
+        def run() -> None:
+            data_dir = self.store.data_dir
+            self.store.close()
+            self._closed = True
+            self._search_index.clear()
+            if data_dir is None or not data_dir.exists():
+                return
+            for path in data_dir.iterdir():
+                if path.name.startswith(DB_NAME) or path.name.startswith(KEY_NAME):
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+            with contextlib.suppress(OSError):
+                data_dir.rmdir()  # only if empty
+
+        self._run_exclusive(run)
+
+    def usage(self) -> tuple[int, int]:
+        return self.store.count(), self.store.total_stored_bytes()
 
     # Capture ---------------------------------------------------------------------
 

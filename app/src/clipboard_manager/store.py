@@ -110,8 +110,14 @@ class HistoryStore:
         self._aes = AesGcm(key)
         self._hash_key = hmac.new(key, b"content-hash", hashlib.sha256).digest()
         self._lock = threading.RLock()
+        self.data_dir: Path | None = None
 
     # Opening ---------------------------------------------------------------------
+
+    @staticmethod
+    def file_names() -> tuple[str, ...]:
+        """Files that make up a store in its folder."""
+        return (DB_NAME, KEY_NAME, DB_NAME + "-wal", DB_NAME + "-shm")
 
     @classmethod
     def open(cls, data_dir: Path) -> tuple[HistoryStore, bool]:
@@ -165,6 +171,7 @@ class HistoryStore:
             conn.close()
             raise
         store = cls(conn, key)
+        store.data_dir = data_dir
         try:
             store._verify_key()
         except Exception:

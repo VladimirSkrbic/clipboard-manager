@@ -53,6 +53,10 @@ packaged with PyInstaller as a single EXE and as a portable ZIP.
 | `ui/history_view.py` | List model, filtering + search, row delegate with buttons | done |
 | `ui/detail_dialogs.py` | Text and image detail views | done |
 | `win32/input.py` | Paste mode: previous window, UIPI check, `SendInput` Ctrl+V | done |
+| `win32/shortcut.py` | `.lnk` files via `IShellLinkW` (COM through ctypes); autostart shortcut in the Startup folder | done |
+| `win32/processes.py` | Running programs with windows (for excluded applications) | done |
+| `ui/settings_dialog.py` | Settings: General, History, Appearance, Privacy & Security | done |
+| `appearance.py` | Theme via `QStyleHints.setColorScheme`; Fusion for dark mode on Windows 10 | done |
 
 ## Key decisions
 
@@ -134,7 +138,16 @@ Qt 6 makes the process per-monitor DPI aware (v2) at start-up.
 | `%LOCALAPPDATA%\Clipboard Manager\logs\` | Rotating log |
 | `%LOCALAPPDATA%\Clipboard Manager\data\` | History database (default location) |
 
+The data folder can be changed in Settings; the files are moved on the worker thread while
+nothing else uses the store, and moved back if anything fails. "Remove All App Data"
+deletes the store files, the settings, the logs and the autostart shortcut.
+
 No registry writes, no services, no network access.
+
+### Autostart
+Optional and only when the user enables it: a shortcut `Clipboard Manager.lnk` in the
+user's Startup folder (`FOLDERID_Startup`). Because every version has its own EXE name,
+the app updates an existing shortcut to the running EXE at start-up.
 
 ### Packaging
 PyInstaller spec `app/packaging/clipboard_manager.spec`, windowed, `upx=False`,

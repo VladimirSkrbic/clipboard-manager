@@ -79,11 +79,32 @@ it is paused. The same commands are in the window menus.
 If the global shortcut is already used by another application, the app shows a message;
 choose another shortcut in **Settings > General**.
 
+## Settings
+Open with the **Settings** button, tray > **Settings** or Tools > **Settings**.
+
+| Tab | Options |
+|---|---|
+| General | Start automatically with Windows; Start minimized; Minimize to system tray; Close window after selecting an item; Default action (Copy or Paste); Global keyboard shortcut |
+| History | Maximum number of saved items (25 to Unlimited); Maximum storage size; Maximum individual item size; Automatic deletion period (24 hours to Never); Remove duplicates; Save text / images / formatted content |
+| Appearance | Light Mode, Dark Mode or Follow Windows Theme; Compact or Comfortable View |
+| Privacy & Security | Pause clipboard monitoring; Excluded applications; Clear history (with or without pinned items); Local data storage location; Remove all app data |
+
+- Stricter history limits delete older unpinned items when you press OK; you are asked
+  first.
+- **Start automatically with Windows** puts a shortcut into your personal Startup folder
+  (no registry changes). After you start a newer version, the shortcut is updated to it.
+- **Excluded applications:** pick a running program or type its file name (for example
+  `KeePass.exe`). Content copied from it is not recorded when the program can be
+  identified.
+- **Local data storage location:** the history is moved to the chosen folder. The folder
+  must not already contain a clipboard history.
+
 ## Where the data is stored
 Everything stays on this computer in `%LOCALAPPDATA%\Clipboard Manager`. Nothing is sent
 over the network.
 
 ## Removing the app
-1. Tray > **Exit**.
+1. Optional: Settings > Privacy & Security > **Remove All App Data**. This deletes the
+   history, settings, logs and the autostart shortcut, and closes the app.
+   Otherwise: tray > **Exit**.
 2. Delete the EXE.
-3. Optionally delete the folder `%LOCALAPPDATA%\Clipboard Manager`.
