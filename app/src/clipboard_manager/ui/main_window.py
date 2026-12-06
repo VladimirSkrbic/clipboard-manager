@@ -1,30 +1,27 @@
-"""Main history window. Phase 2: basic list; full list UI, filters and search come in phase 3."""
+"""Main history window: header, search, filters and the item list."""
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QCursor,
     QGuiApplication,
-    QIcon,
-    QImage,
     QKeyEvent,
     QKeySequence,
-    QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QButtonGroup,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
+    QListView,
     QMainWindow,
+    QMenu,
     QPushButton,
     QStackedWidget,
     QToolButton,
@@ -35,27 +32,26 @@ from PySide6.QtWidgets import (
 from clipboard_manager import APP_NAME
 from clipboard_manager.actions import AppActions
 from clipboard_manager.store import ItemSummary
+from clipboard_manager.ui.history_view import (
+    FILTER_ALL,
+    FILTERS,
+    HistoryDelegate,
+    HistoryModel,
+    filter_items,
+)
 
-FILTERS = ("All", "Text", "Images", "Links", "Pinned")
-KIND_LABELS = {"text": "Text", "link": "Link", "image": "Image"}
-PREVIEW_LINE_CHARS = 120
-ITEM_ID_ROLE = Qt.ItemDataRole.UserRole
+FILTER_CHIP_STYLE = """
+QPushButton { border: none; border-radius: 12px; padding: 4px 12px; }
+QPushButton:hover:!checked { background: rgba(128, 128, 128, 40); }
+QPushButton:checked { background: palette(highlight); color: palette(highlighted-text); }
+"""
 
-
-def format_age(timestamp: float, now: float | None = None) -> str:
-    seconds = max(0, int((now if now is not None else time.time()) - timestamp))
-    if seconds < 60:
-        return "just now"
-    if seconds < 3600:
-        return f"{seconds // 60} min ago"
-    if seconds < 86400:
-        return f"{seconds // 3600} h ago"
-    return time.strftime("%d %b %Y %H:%M", time.localtime(timestamp))
-
-
-def preview_line(text: str) -> str:
-    line = " ".join(text.split())
-    return line if len(line) <= PREVIEW_LINE_CHARS else line[: PREVIEW_LINE_CHARS - 1] + "…"
+NAVIGATION_KEYS = {
+    Qt.Key.Key_Up,
+    Qt.Key.Key_Down,
+    Qt.Key.Key_PageUp,
+    Qt.Key.Key_PageDown,
+}
 
 
 class StatusIndicator(QLabel):
@@ -68,22 +64,48 @@ class StatusIndicator(QLabel):
         )
 
 
+class _HoverTracker(QObject):
+    """Tells the delegate which row is under the mouse (for the row buttons)."""
+
+    def __init__(self, view: QListView, delegate: HistoryDelegate) -> None:
+        super().__init__(view)
+        self._view = view
+        self._delegate = delegate
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt API)
+        if event.type() == QEvent.Type.MouseMove:
+            row = self._view.indexAt(event.position().toPoint()).row()
+            self._set(row)
+        elif event.type() == QEvent.Type.Leave:
+            self._set(-1)
+        return False
+
+    def _set(self, row: int) -> None:
+        self._delegate.set_hover_row(row)
+        self._view.viewport().update()
+
+
 class MainWindow(QMainWindow):
     hidden = Signal()
-    copy_requested = Signal(int)  # item id
+    activate_requested = Signal(int)  # Enter: default action
+    action_requested = Signal(int, str)  # copy, paste, copy_plain, details, pin, unpin, delete
 
-    def __init__(self, actions: AppActions) -> None:
+    def __init__(
+        self, actions: AppActions, thumbnail_loader: Callable[[int], bytes | None] = lambda _i: None
+    ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(440, 600)
+        self.resize(460, 620)
         self._build_menus(actions)
+        self._all_items: list[ItemSummary] = []
+        self._search_text: Callable[[ItemSummary], str] = lambda item: item.preview.casefold()
 
         central = QWidget(self)
         layout = QVBoxLayout(central)
         layout.setContentsMargins(10, 8, 10, 10)
         layout.setSpacing(8)
 
-        # Header: title, search, settings, monitoring indicator
+        # Header: title, monitoring indicator, settings
         header = QHBoxLayout()
         title = QLabel(APP_NAME)
         title.setStyleSheet("font-weight: 600; font-size: 11pt;")
@@ -101,6 +123,8 @@ class MainWindow(QMainWindow):
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search (Ctrl+F)")
         self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.apply_filter)
+        self.search.installEventFilter(self)
         layout.addWidget(self.search)
 
         # Filters
@@ -108,25 +132,44 @@ class MainWindow(QMainWindow):
         filters.setSpacing(4)
         self.filter_group = QButtonGroup(self)
         self.filter_group.setExclusive(True)
-        for index, name in enumerate(FILTERS):
-            button = QPushButton(name)
+        self._filter_keys: dict[int, str] = {}
+        for index, (label, key) in enumerate(FILTERS):
+            button = QPushButton(label)
             button.setCheckable(True)
             button.setFlat(True)
-            button.setChecked(index == 0)
+            button.setChecked(key == FILTER_ALL)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             self.filter_group.addButton(button, index)
+            self._filter_keys[index] = key
             filters.addWidget(button)
         filters.addStretch(1)
+        for button in self.filter_group.buttons():
+            button.setStyleSheet(FILTER_CHIP_STYLE)
+        self.filter_group.idClicked.connect(lambda _id: self.apply_filter())
         layout.addLayout(filters)
 
-        # List (empty in phase 1) with an empty-state hint
-        self.stack = QStackedWidget()
-        self.list = QListWidget()
-        self.list.setIconSize(QSize(48, 48))
-        self.list.setUniformItemSizes(False)
-        self.list.itemActivated.connect(self._on_item_activated)
-        self.empty_hint = QLabel("No items yet.\nCopy something and it will appear here.")
+        # List
+        self.model = HistoryModel(thumbnail_loader)
+        self.list = QListView()
+        self.list.setModel(self.model)
+        self.delegate = HistoryDelegate(self.model, self.list)
+        self.list.setItemDelegate(self.delegate)
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.list.setUniformItemSizes(True)
+        self.list.setMouseTracking(True)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._context_menu)
+        self.list.doubleClicked.connect(self._on_double_click)
+        self.list.installEventFilter(self)
+        self.list.viewport().installEventFilter(_HoverTracker(self.list, self.delegate))
+        self.delegate.button_clicked.connect(self._on_row_button)
+
+        self.empty_hint = QLabel()
         self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_hint.setWordWrap(True)
         self.empty_hint.setStyleSheet("color: palette(placeholder-text);")
+        self.stack = QStackedWidget()
         self.stack.addWidget(self.empty_hint)
         self.stack.addWidget(self.list)
         layout.addWidget(self.stack, 1)
@@ -134,6 +177,14 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         QShortcut(QKeySequence.StandardKey.Find, self, activated=self.focus_search)
+
+        # Keep relative times ("5 min ago") current while the window is open.
+        self._clock = QTimer(self)
+        self._clock.setInterval(30_000)
+        self._clock.timeout.connect(self.list.viewport().update)
+        self.apply_filter()
+
+    # Menus -----------------------------------------------------------------------
 
     def _build_menus(self, actions: AppActions) -> None:
         bar = self.menuBar()
@@ -155,33 +206,148 @@ class MainWindow(QMainWindow):
         help_menu = bar.addMenu("H&elp")
         help_menu.addAction(actions.about)
 
-    def set_items(self, items: list[ItemSummary], thumbnail: Callable[[int], bytes | None]) -> None:
-        current = self.list.currentItem()
-        current_id = current.data(ITEM_ID_ROLE) if current else None
-        self.list.clear()
-        now = time.time()
-        for item in items:
-            details = [KIND_LABELS.get(item.kind, item.kind), format_age(item.copied_at, now)]
-            if item.source_app:
-                details.append(item.source_app)
-            if item.has_formatting:
-                details.append("formatted")
-            if item.pinned:
-                details.append("pinned")
-            separator = "  ·  "
-            entry = QListWidgetItem(f"{preview_line(item.preview)}\n{separator.join(details)}")
-            entry.setData(ITEM_ID_ROLE, item.id)
-            if item.kind == "image":
-                data = thumbnail(item.id)
-                if data:
-                    entry.setIcon(QIcon(QPixmap.fromImage(QImage.fromData(data, "PNG"))))
-            self.list.addItem(entry)
-            if item.id == current_id:
-                self.list.setCurrentItem(entry)
-        self.stack.setCurrentWidget(self.list if items else self.empty_hint)
+    # Items and filtering ---------------------------------------------------------
 
-    def _on_item_activated(self, entry: QListWidgetItem) -> None:
-        self.copy_requested.emit(entry.data(ITEM_ID_ROLE))
+    def set_search_provider(self, provider: Callable[[ItemSummary], str]) -> None:
+        self._search_text = provider
+
+    def set_items(self, items: list[ItemSummary]) -> None:
+        self._all_items = items
+        self.apply_filter(keep_position=True)
+
+    def current_filter(self) -> str:
+        return self._filter_keys[self.filter_group.checkedId()]
+
+    def set_filter(self, key: str) -> None:
+        for index, value in self._filter_keys.items():
+            if value == key:
+                self.filter_group.button(index).setChecked(True)
+        self.apply_filter()
+
+    def apply_filter(self, keep_position: bool = False) -> None:
+        """Rebuild the visible list. The selected item stays selected. If it is gone (e.g.
+        deleted) and keep_position is set, the item now at the same position is selected,
+        i.e. the next older one; otherwise the first item."""
+        current = self.current_item()
+        current_id = current.id if current else None
+        old_row = self.list.currentIndex().row()
+        visible = filter_items(
+            self._all_items, self.current_filter(), self.search.text(), self._search_text
+        )
+        self.model.set_items(visible)
+        row = self.model.row_of(current_id) if current_id is not None else -1
+        if row < 0:
+            row = min(max(old_row, 0), len(visible) - 1) if keep_position else 0
+        if visible:
+            index = self.model.index(row)
+            self.list.setCurrentIndex(index)
+            self.list.scrollTo(index)
+            self.stack.setCurrentWidget(self.list)
+        else:
+            if self._all_items:
+                self.empty_hint.setText("No matching items.")
+            else:
+                self.empty_hint.setText("No items yet.\nCopy something and it will appear here.")
+            self.stack.setCurrentWidget(self.empty_hint)
+
+    def current_item(self) -> ItemSummary | None:
+        index = self.list.currentIndex()
+        return self.model.item(index.row()) if index.isValid() else None
+
+    def visible_count(self) -> int:
+        return self.model.rowCount()
+
+    def set_compact(self, compact: bool) -> None:
+        self.delegate.compact = compact
+        self.list.setIconSize(QSize(28, 28) if compact else QSize(40, 40))
+        self.model.layoutChanged.emit()
+
+    # Keyboard ----------------------------------------------------------------------
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt API)
+        if event.type() != QEvent.Type.KeyPress:
+            return False
+        key = event.key()
+        if obj is self.search:
+            if key in NAVIGATION_KEYS:
+                forwarded = QKeyEvent(QEvent.Type.KeyPress, key, event.modifiers())
+                QGuiApplication.sendEvent(self.list, forwarded)
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._activate_current()
+                return True
+            if key == Qt.Key.Key_Delete and self.search.cursorPosition() == len(self.search.text()):
+                self._request_current("delete")
+                return True
+        elif obj is self.list:
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._activate_current()
+                return True
+            if key == Qt.Key.Key_Delete:
+                self._request_current("delete")
+                return True
+            text = event.text()
+            if (
+                text
+                and text.isprintable()
+                and not event.modifiers()
+                & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+            ):
+                # Typing in the list goes to the search box.
+                self.search.setFocus()
+                self.search.insert(text)
+                return True
+        return False
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt API)
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            return
+        super().keyPressEvent(event)
+
+    def _activate_current(self) -> None:
+        item = self.current_item()
+        if item is not None:
+            self.activate_requested.emit(item.id)
+
+    def _request_current(self, action: str) -> None:
+        item = self.current_item()
+        if item is not None:
+            self.action_requested.emit(item.id, action)
+
+    def _on_double_click(self, index) -> None:
+        item = self.model.item(index.row())
+        if item is not None:
+            self.action_requested.emit(item.id, "details")
+
+    def _on_row_button(self, item_id: int, action: str) -> None:
+        # The clicked row becomes the selected one, so that after a delete the selection
+        # moves to the next item below it.
+        row = self.model.row_of(item_id)
+        if row >= 0:
+            self.list.setCurrentIndex(self.model.index(row))
+        self.action_requested.emit(item_id, action)
+
+    def _context_menu(self, pos) -> None:
+        index = self.list.indexAt(pos)
+        item = self.model.item(index.row()) if index.isValid() else None
+        if item is None:
+            return
+        self.list.setCurrentIndex(index)
+        menu = QMenu(self)
+        entries = [("Copy", "copy"), ("Paste", "paste")]
+        if item.kind != "image" and item.has_formatting:
+            entries.append(("Copy as Plain Text", "copy_plain"))
+        entries.append(("Open Details", "details"))
+        for label, action in entries:
+            menu.addAction(label, lambda a=action: self.action_requested.emit(item.id, a))
+        menu.addSeparator()
+        pin_label, pin_action = ("Unpin", "unpin") if item.pinned else ("Pin", "pin")
+        menu.addAction(pin_label, lambda: self.action_requested.emit(item.id, pin_action))
+        menu.addAction("Delete", lambda: self.action_requested.emit(item.id, "delete"))
+        menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    # Window ------------------------------------------------------------------------
 
     def focus_search(self) -> None:
         self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
@@ -198,23 +364,26 @@ class MainWindow(QMainWindow):
             frame = self.frameGeometry()
             frame.moveCenter(area.center())
             self.move(frame.topLeft())
+            if self.model.rowCount():
+                self.list.setCurrentIndex(self.model.index(0))
+                self.list.scrollToTop()
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
         self.raise_()
         self.activateWindow()
         self.focus_search()
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt API name)
-        if event.key() == Qt.Key.Key_Escape:
-            self.hide()
-            return
-        super().keyPressEvent(event)
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().showEvent(event)
+        self._clock.start()
+        self.list.viewport().update()
 
-    def hideEvent(self, event) -> None:  # noqa: N802 (Qt API name)
+    def hideEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().hideEvent(event)
+        self._clock.stop()
         self.hidden.emit()
 
-    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt API name)
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt API)
         # Closing the window never stops monitoring; the app keeps running in the tray.
         event.ignore()
         self.hide()

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from clipboard_manager import APP_NAME, __version__
@@ -16,9 +17,12 @@ from clipboard_manager.icons import make_icon
 from clipboard_manager.monitor import ClipboardMonitor
 from clipboard_manager.paths import AppPaths
 from clipboard_manager.settings import Settings, save_settings
+from clipboard_manager.store import ItemSummary
+from clipboard_manager.ui.detail_dialogs import ImageDetailDialog, TextDetailDialog
 from clipboard_manager.ui.main_window import MainWindow
 from clipboard_manager.ui.settings_dialog import SettingsDialog
 from clipboard_manager.win32 import api
+from clipboard_manager.win32 import input as win_input
 from clipboard_manager.win32.hotkey import HotkeyRegistration, parse_hotkey
 from clipboard_manager.win32.message_window import MessageWindow
 from clipboard_manager.win32.single_instance import show_history_message_id
@@ -26,6 +30,7 @@ from clipboard_manager.win32.single_instance import show_history_message_id
 log = logging.getLogger(__name__)
 
 LIMITS_INTERVAL_MS = 60 * 60 * 1000
+PASTE_DELAY_MS = 120
 STORAGE_WARNING_INTERVAL_S = 60 * 60
 
 
@@ -48,8 +53,20 @@ class AppController(QObject):
         self.actions.about.triggered.connect(self.show_about)
         self.actions.exit.triggered.connect(self.exit)
 
-        self.window = MainWindow(self.actions)
-        self.window.copy_requested.connect(self.copy_item)
+        self.history, was_reset = HistoryService.open(self._data_dir(), settings)
+        self.history.changed.connect(self.refresh_list)
+        self.history.index_ready.connect(lambda: self.window.apply_filter())
+        self.history.storage_over_limit.connect(self._warn_storage_over_limit)
+        self._history_was_reset = was_reset
+        self._last_storage_warning = 0.0
+        self._items_by_id: dict[int, ItemSummary] = {}
+        self._details: list = []
+        self._paste_target = 0
+
+        self.window = MainWindow(self.actions, self.history.store.get_thumbnail)
+        self.window.set_search_provider(self.history.search_text)
+        self.window.activate_requested.connect(self.activate_item)
+        self.window.action_requested.connect(self.item_action)
 
         self.tray = QSystemTrayIcon(self._icon_active, self)
         menu = QMenu()
@@ -71,12 +88,6 @@ class AppController(QObject):
         self.messages.on(api.WM_HOTKEY, self._on_hotkey)
         self.messages.on(show_history_message_id(), lambda _msg: self.open_history())
 
-        self.history, was_reset = HistoryService.open(self._data_dir(), settings)
-        self.history.changed.connect(self.refresh_list)
-        self.history.storage_over_limit.connect(self._warn_storage_over_limit)
-        self._history_was_reset = was_reset
-        self._last_storage_warning = 0.0
-
         self.monitor = ClipboardMonitor(self.messages, lambda: self.settings.monitoring_paused)
         self.monitor.snapshot_ready.connect(self.history.submit)
 
@@ -93,6 +104,7 @@ class AppController(QObject):
         self._register_hotkey(self.settings.global_hotkey, notify=True)
         self.monitor.start()
         self.history.apply_limits_async()
+        self.history.build_index_async()
         self._limits_timer.start()
         self.refresh_list()
         if self._history_was_reset:
@@ -116,6 +128,10 @@ class AppController(QObject):
     # Actions -------------------------------------------------------------------
 
     def open_history(self) -> None:
+        # Remember where to paste to (Paste mode) before the window takes the focus.
+        foreground = win_input.foreground_window()
+        if foreground and win_input.window_pid(foreground) != os.getpid():
+            self._paste_target = win_input.paste_target_candidate(foreground)
         self.window.show_on_cursor_screen()
         api.set_foreground_window(int(self.window.winId()))
 
@@ -140,12 +156,109 @@ class AppController(QObject):
         if answer == QMessageBox.StandardButton.Yes:
             self.history.clear(include_pinned=False)
 
-    def copy_item(self, item_id: int) -> None:
-        if not self.history.copy_to_clipboard(item_id, self.messages.hwnd):
-            self._notify("The item could not be copied to the clipboard.")
-            return
-        if self.settings.close_after_select:
+    # Item actions ----------------------------------------------------------------
+
+    def activate_item(self, item_id: int) -> None:
+        """Enter / double-click: the default action from Settings."""
+        if self.settings.default_action == "paste":
+            self.paste_item(item_id)
+        else:
+            self.copy_item(item_id)
+
+    def item_action(self, item_id: int, action: str) -> None:
+        if action == "copy":
+            self.copy_item(item_id)
+        elif action == "copy_plain":
+            self.copy_item(item_id, plain_text_only=True)
+        elif action == "paste":
+            self.paste_item(item_id)
+        elif action == "details":
+            self.open_details(item_id)
+        elif action in ("pin", "unpin"):
+            self.history.set_pinned(item_id, action == "pin")
+        elif action == "delete":
+            self.delete_item(item_id)
+
+    def copy_item(self, item_id: int, plain_text_only: bool = False, close: bool = True) -> bool:
+        if not self.history.copy_to_clipboard(item_id, self.messages.hwnd, plain_text_only):
+            self._notify(
+                "The item could not be copied to the clipboard.",
+                QSystemTrayIcon.MessageIcon.Warning,
+            )
+            return False
+        if close and self.settings.close_after_select:
             self.window.hide()
+        return True
+
+    def paste_item(self, item_id: int, plain_text_only: bool = False) -> None:
+        """Put the item on the clipboard, hide the window and paste into the window that was
+        active before. If that is not possible, the content stays on the clipboard."""
+        target = self._paste_target
+        if not self.copy_item(item_id, plain_text_only, close=False):
+            return
+        self.window.hide()
+        if not target or not win_input.can_paste_into(target):
+            self._paste_fallback()
+            return
+        api.set_foreground_window(target)
+        QTimer.singleShot(PASTE_DELAY_MS, lambda: self._finish_paste(target))
+
+    def _finish_paste(self, target: int) -> None:
+        current = win_input.paste_target_candidate(win_input.foreground_window())
+        if current != target or not win_input.send_ctrl_v():
+            self._paste_fallback()
+
+    def _paste_fallback(self) -> None:
+        log.info("Automatic paste not possible; content left on the clipboard")
+        self._notify("The item is on the clipboard. Press Ctrl+V to paste it.")
+
+    def delete_item(self, item_id: int) -> None:
+        item = self._items_by_id.get(item_id)
+        if item is not None and item.pinned:
+            answer = QMessageBox.question(
+                self._dialog_parent(),
+                APP_NAME,
+                "This item is pinned. Delete it anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self.history.delete(item_id)
+
+    def open_details(self, item_id: int) -> None:
+        item = self._items_by_id.get(item_id)
+        if item is None:
+            return
+        parent = self.window if self.window.isVisible() else None
+        if item.kind == "image":
+            png = self.history.get_png(item_id)
+            if not png:
+                return
+            dialog = ImageDetailDialog(item, png, parent)
+        else:
+            dialog = TextDetailDialog(item, self.history.get_text(item_id) or "", parent)
+            dialog.copy_text.connect(self.copy_text)
+        dialog.copy_item.connect(
+            lambda i, plain: self.copy_item(i, plain_text_only=plain, close=False)
+        )
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.destroyed.connect(lambda _obj=None, d=dialog: self._forget_dialog(d))
+        self._details.append(dialog)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _forget_dialog(self, dialog) -> None:
+        if dialog in self._details:
+            self._details.remove(dialog)
+
+    def copy_text(self, text: str) -> None:
+        if not self.history.write_plain_text(text, self.messages.hwnd):
+            self._notify(
+                "The text could not be copied to the clipboard.",
+                QSystemTrayIcon.MessageIcon.Warning,
+            )
 
     def refresh_list(self) -> None:
         try:
@@ -153,7 +266,8 @@ class AppController(QObject):
         except Exception:
             log.exception("Loading the history failed")
             return
-        self.window.set_items(items, self.history.store.get_thumbnail)
+        self._items_by_id = {item.id: item for item in items}
+        self.window.set_items(items)
 
     def open_settings(self) -> None:
         dialog = SettingsDialog(self.settings, self._dialog_parent())
@@ -162,6 +276,9 @@ class AppController(QObject):
         try:
             accepted = dialog.exec() == SettingsDialog.DialogCode.Accepted
             new_hotkey = dialog.hotkey_text()
+            if accepted:
+                dialog.apply_to(self.settings)
+                self._save_settings()
         finally:
             dialog.deleteLater()
         changed = accepted and new_hotkey and new_hotkey != self.settings.global_hotkey

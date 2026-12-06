@@ -407,6 +407,24 @@ class HistoryStore:
             result[name] = self._dec(blob, f"fmt:{uid}:{name}")
         return result
 
+    def get_text(self, item_id: int) -> str | None:
+        return self.get_formats(item_id, plain_text_only=True).get("text", b"").decode() or None
+
+    def texts(self, max_chars: int) -> dict[int, str]:
+        """Plain text of every text item (cut to max_chars), for the search index."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT i.id, i.uid, f.data FROM items i JOIN formats f ON f.item_id = i.id "
+                "WHERE f.name = 'text'"
+            ).fetchall()
+        result = {}
+        for item_id, uid, blob in rows:
+            try:
+                result[item_id] = self._dec(blob, f"fmt:{uid}:text").decode()[:max_chars]
+            except (CryptoError, UnicodeDecodeError):
+                log.warning("Text of item %s could not be decrypted", item_id)
+        return result
+
     def get_thumbnail(self, item_id: int) -> bytes | None:
         with self._lock:
             row = self._conn.execute(

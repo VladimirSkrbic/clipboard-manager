@@ -25,8 +25,34 @@ Copying the same content again moves the existing item to the top instead of add
 duplicate. Content that applications mark as private (for example password managers) is
 not recorded.
 
-Double-click an item (or select it and press Enter) to put it back on the clipboard, then
-paste it with Ctrl+V.
+## Using the history window
+- **Search** while you type: matches the text, links and the source application
+  (case-insensitive). It works together with the filters.
+- **Filters:** All, Text, Images, Links, Pinned.
+- Each row shows a preview (thumbnail for images), the time it was copied and the source
+  application when known. Point at a row to see its buttons:
+  **Details**, **Copy**, **Pin / Unpin**, **Delete**. Right-click a row for the same
+  commands plus **Paste** and **Copy as Plain Text**.
+- **Double-click** a row to open its details (full text, or a larger view of an image).
+- **Enter** runs the default action for the selected item (Settings > General):
+  - **Copy:** the item goes back to the clipboard; paste it yourself with Ctrl+V.
+  - **Paste:** the item goes back to the clipboard, the window closes and the item is
+    pasted into the application you were using before. If Windows does not allow it
+    (for example into an application running as administrator), the item stays on the
+    clipboard and a notification asks you to press Ctrl+V.
+- Typing while the list has the focus goes to the search box.
+- After an item is deleted, the next (older) item is selected.
+
+### Details
+- **Text:** the full content; select any part and copy it with Ctrl+C or
+  **Copy Selection**, copy the whole item (**Copy**), or **Copy as Plain Text** without
+  formatting. Copying from here does not create a new history item.
+- **Images:** a larger view with zoom (buttons, Ctrl+mouse wheel, Ctrl++ / Ctrl+-),
+  dimensions, **Copy Image** and **Save Image As** (PNG, JPEG, BMP).
+
+### Pinned items
+Pinned items are never deleted automatically (by age, count or size limits). They can be
+unpinned or deleted manually; deleting a pinned item asks for confirmation.
 
 ## Tray menu
 | Item | What it does |
@@ -45,6 +71,9 @@ it is paused. The same commands are in the window menus.
 |---|---|
 | Ctrl+Alt+V | Open the history (global, configurable in Settings) |
 | Escape | Close the window |
+| Arrow Up / Down | Move through the list (also while typing in the search box) |
+| Enter | Run the default action (Copy or Paste) for the selected item |
+| Delete | Delete the selected item |
 | Ctrl+F | Go to search |
 
 If the global shortcut is already used by another application, the app shows a message;

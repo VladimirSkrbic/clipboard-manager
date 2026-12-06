@@ -50,7 +50,9 @@ packaged with PyInstaller as a single EXE and as a portable ZIP.
 | `imaging.py` | DIB ↔ QImage (alpha aware), PNG, thumbnails | done |
 | `store.py` | Encrypted SQLite store, dedup, limits, clear | done |
 | `history.py` | Worker thread for conversion and storage; copy back to the clipboard | done |
-| History list / detail views | Model/view list, filters, search, detail dialogs | phase 3 |
+| `ui/history_view.py` | List model, filtering + search, row delegate with buttons | done |
+| `ui/detail_dialogs.py` | Text and image detail views | done |
+| `win32/input.py` | Paste mode: previous window, UIPI check, `SendInput` Ctrl+V | done |
 
 ## Key decisions
 
@@ -100,7 +102,17 @@ duplicates).
   file.
 - If the store cannot be opened or decrypted (for example the key file is missing), the
   old files are renamed to `*.broken-<timestamp>` and a new, empty history is started.
-- Search works on an in-memory index of decrypted text (phase 3).
+- Search works on an in-memory index of the decrypted text (up to 200,000 characters
+  per item), built on a worker thread at start-up and kept up to date; until it is ready,
+  the preview is searched.
+
+### Paste mode
+When the history opens, the app remembers the active top-level window (ignoring its own
+windows, the taskbar and the desktop). On paste it writes the item to the clipboard,
+hides its window, brings the remembered window back to the foreground and sends Ctrl+V
+with `SendInput` (modifier keys still held from the hotkey are released first). If the
+target runs elevated while the app does not (UIPI blocks input), or the target cannot be
+activated, the content stays on the clipboard and the user is told to paste manually.
 
 ### Global hotkey
 `RegisterHotKey` on the hidden window; default `Ctrl+Alt+V`. If registration fails, the

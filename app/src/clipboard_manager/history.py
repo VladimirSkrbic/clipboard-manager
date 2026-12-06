@@ -18,6 +18,8 @@ from clipboard_manager.win32 import clipboard
 
 log = logging.getLogger(__name__)
 
+SEARCH_TEXT_LIMIT = 200_000  # characters per item kept in the in-memory search index
+
 RETENTION_SECONDS = {
     "24h": 24 * 3600,
     "7d": 7 * 24 * 3600,
@@ -29,6 +31,7 @@ RETENTION_SECONDS = {
 
 class HistoryService(QObject):
     changed = Signal()
+    index_ready = Signal()
     storage_over_limit = Signal()  # pinned items alone exceed the storage limit
 
     def __init__(self, store: HistoryStore, settings: Settings) -> None:
@@ -36,6 +39,8 @@ class HistoryService(QObject):
         self.store = store
         self.settings = settings
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="history")
+        # item id -> case-folded full text; filled on the worker thread
+        self._search_index: dict[int, str] = {}
 
     @classmethod
     def open(cls, data_dir: Path, settings: Settings) -> tuple[HistoryService, bool]:
@@ -58,6 +63,9 @@ class HistoryService(QObject):
                 log.info("Clipboard change not stored: %s", reason)
                 return
             result = self.store.add(item, time.time(), self.settings.remove_duplicates)
+            if FMT_TEXT in item.formats and result.item_id not in self._search_index:
+                text = item.formats[FMT_TEXT].decode()[:SEARCH_TEXT_LIMIT]
+                self._search_index[result.item_id] = text.casefold()
             log.info(
                 "Clipboard item %s: %s, %d bytes",
                 "moved to top" if result.duplicate else "stored",
@@ -94,16 +102,65 @@ class HistoryService(QObject):
 
         return self._executor.submit(run)
 
+    # Search index ----------------------------------------------------------------
+
+    def build_index_async(self) -> Future:
+        def run() -> None:
+            try:
+                texts = self.store.texts(SEARCH_TEXT_LIMIT)
+                for item_id, text in texts.items():
+                    self._search_index.setdefault(item_id, text.casefold())
+                log.info("Search index ready (%d text items)", len(texts))
+                self.index_ready.emit()
+            except Exception:
+                log.exception("Building the search index failed")
+
+        return self._executor.submit(run)
+
+    def search_text(self, item: ItemSummary) -> str:
+        """Case-folded text used for search: full text when indexed, otherwise the preview,
+        plus the source application."""
+        text = self._search_index.get(item.id)
+        if text is None:
+            text = item.preview.casefold()
+        if item.source_app:
+            text = f"{text}\n{item.source_app.casefold()}"
+        return text
+
     # Item actions (UI thread) ----------------------------------------------------
 
     def items(self) -> list[ItemSummary]:
-        return self.store.list_items()
+        items = self.store.list_items()
+        alive = {i.id for i in items}
+        for stale in [k for k in list(self._search_index) if k not in alive]:
+            self._search_index.pop(stale, None)
+        return items
 
     def clear(self, include_pinned: bool = False) -> int:
         count = self.store.clear(include_pinned)
         log.info("History cleared: %d item(s) deleted", count)
         self.changed.emit()
         return count
+
+    def delete(self, item_id: int) -> None:
+        self.store.delete(item_id)
+        self._search_index.pop(item_id, None)
+        self.changed.emit()
+
+    def set_pinned(self, item_id: int, pinned: bool) -> None:
+        self.store.set_pinned(item_id, pinned)
+        self.changed.emit()
+
+    def get_text(self, item_id: int) -> str | None:
+        return self.store.get_text(item_id)
+
+    def get_png(self, item_id: int) -> bytes | None:
+        return self.store.get_formats(item_id).get(FMT_PNG)
+
+    def write_plain_text(self, text: str, hwnd: int) -> bool:
+        """Put text on the clipboard without creating a new history item."""
+        entries = [(clipboard.CF_UNICODETEXT, clipboard.encode_unicode_text(text))]
+        return clipboard.write_formats(hwnd, entries, mark_internal=True)
 
     def copy_to_clipboard(self, item_id: int, hwnd: int, plain_text_only: bool = False) -> bool:
         formats = self.store.get_formats(item_id, plain_text_only=plain_text_only)

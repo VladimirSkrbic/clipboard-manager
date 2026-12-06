@@ -207,3 +207,10 @@ def test_wal_mode(tmp_path):
     conn = sqlite3.connect(tmp_path / DB_NAME)
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     conn.close()
+
+
+def test_texts_for_search_index(store):
+    a = store.add(text_item("Full text that is long"), now=1)
+    store.add(CapturedItem(kind="image", formats={"png": b"x"}, preview="Image"), now=2)
+    assert store.texts(max_chars=9) == {a.item_id: "Full text"}
+    assert store.get_text(a.item_id) == "Full text that is long"
