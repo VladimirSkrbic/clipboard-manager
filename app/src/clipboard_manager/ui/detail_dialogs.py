@@ -65,7 +65,7 @@ class _TextView(_CopyThroughApp, QPlainTextEdit):
     copy_selection = Signal()
 
 
-class _FormattedView(_CopyThroughApp, QTextBrowser):
+class FormattedView(_CopyThroughApp, QTextBrowser):
     """Shows the HTML version of an item. Nothing is loaded from outside: no images, no
     links, no files, so viewing an item never touches the network or the disk."""
 
@@ -117,7 +117,7 @@ class TextDetailDialog(QDialog):
         self.view.setReadOnly(True)
         self.view.setPlainText(text)
         self.view.setTextInteractionFlags(selectable)
-        self.formatted_view = _FormattedView()
+        self.formatted_view = FormattedView()
         self.formatted_view.setTextInteractionFlags(selectable)
         if html:
             self.formatted_view.setHtml(html)
@@ -359,27 +359,34 @@ class ImageDetailDialog(QDialog):
         self.set_zoom(nxt)
 
     def save_as(self) -> None:
-        path, selected = QFileDialog.getSaveFileName(
-            self,
-            "Save image as",
-            str(Path.home() / "Pictures" / "clipboard-image.png"),
-            "PNG image (*.png);;JPEG image (*.jpg *.jpeg);;Bitmap image (*.bmp)",
+        save_image_as(self, self._png, self._image)
+
+
+def save_image_as(parent: QWidget | None, png: bytes, image: QImage | None = None) -> None:
+    """Ask for a file name and save the image (PNG unchanged, or JPEG / BMP)."""
+    path, selected = QFileDialog.getSaveFileName(
+        parent,
+        "Save image as",
+        str(Path.home() / "Pictures" / "clipboard-image.png"),
+        "PNG image (*.png);;JPEG image (*.jpg *.jpeg);;Bitmap image (*.bmp)",
+    )
+    if not path:
+        return
+    target = Path(path)
+    if not target.suffix:
+        target = target.with_suffix(
+            ".jpg"
+            if selected.startswith("JPEG")
+            else ".bmp"
+            if selected.startswith("Bitmap")
+            else ".png"
         )
-        if not path:
-            return
-        target = Path(path)
-        if not target.suffix:
-            target = target.with_suffix(
-                ".jpg"
-                if selected.startswith("JPEG")
-                else ".bmp"
-                if selected.startswith("Bitmap")
-                else ".png"
-            )
-        try:
-            if target.suffix.lower() == ".png":
-                target.write_bytes(self._png)  # the original data, unchanged
-            elif not self._image.save(str(target)):
+    try:
+        if target.suffix.lower() == ".png":
+            target.write_bytes(png)  # the original data, unchanged
+        else:
+            image = image if image is not None else QImage.fromData(png, "PNG")
+            if not image.save(str(target)):
                 raise OSError("The image could not be encoded")
-        except OSError as exc:
-            QMessageBox.warning(self, APP_NAME, f"The image could not be saved:\n{exc}")
+    except OSError as exc:
+        QMessageBox.warning(parent, APP_NAME, f"The image could not be saved:\n{exc}")

@@ -32,13 +32,24 @@ duplicate. Content that applications mark as private (for example password manag
 not recorded.
 
 ## Using the history window
+The window has three parts:
+- **Action bar** at the top: **Paste**, **Plain text** (copy without formatting),
+  **Pin / Unpin**, **Delete**, **Formatted** (formatted or plain view of text),
+  **Fit** and **100%** for images, **Open** (details window), **Save as** (images),
+  **Settings** and, on the right, **Copy**. Commands that do not apply to the selected
+  item are greyed out. Every command is also in the menus (File, Edit, View, History,
+  Help).
+- **List** on the left with search and filters, and a **preview** on the right: text is
+  shown as a page, images with their real proportions.
+- **Status bar** at the bottom: type, size, when and from where the item was copied, and
+  the **Monitoring / Paused** switch.
+
 - **Search** while you type: matches the text, links and the source application
   (case-insensitive). It works together with the filters.
 - **Filters:** All, Text, Images, Links, Pinned.
 - Each row shows a preview (thumbnail for images), the time it was copied and the source
-  application when known. Point at a row to see its buttons:
-  **Details**, **Copy**, **Pin / Unpin**, **Delete**. Right-click a row for the same
-  commands plus **Paste** and **Copy as plain text**.
+  application when known. Point at a row to see its **Pin / Unpin** and **Delete**
+  buttons. Right-click a row for all commands.
 - **Double-click** a row to open its details (full text, or a larger view of an image).
 - **Enter** runs the default action for the selected item (Settings > General):
   - **Copy:** the item goes back to the clipboard; paste it yourself with Ctrl+V.
@@ -54,11 +65,13 @@ not recorded.
   range, **Ctrl+A** selects all visible items (in the list, or in the empty search box).
   **Esc** goes back to one item.
 - Next to the filters you see how many items are selected. Several items can only be
-  **deleted** together (the delete button there, Del key, the delete button on a selected card or the
-  right-click menu); Copy, Paste and Pin work with one item at a time.
+  **deleted** together (**Delete** in the action bar, Del key, the delete button on a
+  selected card or the right-click menu); Copy, Paste and Pin work with one item at a
+  time.
 - Delete asks once for all selected items and says how many of them are pinned.
 
 ### Details
+**Open** (or double-click) shows the item in its own window.
 - **Text:** the full content; select any part and copy it with Ctrl+C or
   **Copy selection**, copy the whole item (**Copy**), or **Copy as plain text** without
   formatting. Copying from here does not create a new history item.
@@ -94,12 +107,13 @@ it is paused. The same commands are in the window menus.
 | Enter | Run the default action (Copy or Paste) for the selected item |
 | Delete | Delete the selected item |
 | Ctrl+F | Go to search |
+| Ctrl+A | Select all visible items |
 
 If the global shortcut is already used by another application, the app shows a message;
 choose another shortcut in **Settings > General**.
 
 ## Settings
-Open with the **Settings** button, tray > **Settings** or Tools > **Settings**.
+Open with the **Settings** button, tray > **Settings** or File > **Settings**.
 
 | Tab | Options |
 |---|---|

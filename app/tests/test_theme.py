@@ -112,3 +112,62 @@ def test_toast_shows_and_hides(qtbot):
     assert toast.text() == "Copied to clipboard"
     assert not toast.testAttribute(Qt.WidgetAttribute.WA_WState_Hidden)
     qtbot.waitUntil(lambda: not toast.isVisible(), timeout=1000)
+
+
+# DCXI layout: action bar, preview desk, status bar ----------------------------------
+
+
+def _items():
+    return [_item(1), _item(2, kind="image"), _item(3, kind="link", pinned=True)]
+
+
+def test_icon_colors_by_group(qapp):
+    from clipboard_manager.theme import icon_color
+
+    c = colors()
+    assert icon_color("delete", c) != icon_color("paste", c) != icon_color("pin", c)
+    assert icon_color("settings", c) == c.text  # neutral
+
+
+def test_action_bar_and_status(qtbot):
+    from clipboard_manager.ui.main_window import PreviewData
+
+    png = icons.icon("image", QColor("black")).pixmap(40, 30).toImage()
+    from clipboard_manager import imaging
+
+    data = {1: PreviewData(text="Hello"), 2: PreviewData(png=imaging.image_to_png(png))}
+    window = MainWindow(AppActions(), preview_loader=lambda item: data.get(item.id))
+    qtbot.addWidget(window)
+    window.set_items(_items())
+    assert window.toolbar.widgetForAction(window.copy_action).objectName() == "primary"
+    # Text item: no image commands, preview shows the text, facts in the status bar
+    assert not window.save_action.isEnabled() and not window.fit_action.isEnabled()
+    window._update_preview()
+    assert window.desk.mode == "text" and window.desk.page.toPlainText() == "Hello"
+    assert "notepad.exe" in window.info_label.text()
+    # Image item
+    window.select_row(1)
+    window._update_preview()
+    assert window.save_action.isEnabled() and window.desk.mode == "image"
+    # Pinned item: the pin command becomes Unpin
+    window.select_row(2)
+    assert window.pin_action.iconText() == "Unpin"
+    assert window.count_label.text() == "3 items"
+
+
+def test_formatted_switch(qtbot):
+    from clipboard_manager.ui.main_window import PreviewData
+
+    item = _item(1)
+    item = ItemSummary(**{**item.__dict__, "has_formatting": True})
+    data = PreviewData(text="Bold", html="<b>Bold</b>")
+    window = MainWindow(AppActions(), preview_loader=lambda _i: data)
+    qtbot.addWidget(window)
+    modes = []
+    window.text_view_changed.connect(modes.append)
+    window.set_items([item])
+    window._update_preview()
+    assert window.formatted_action.isEnabled() and window.formatted_action.isChecked()
+    assert window.desk.page.toHtml().count("font-weight") >= 1
+    window.formatted_action.trigger()
+    assert modes == ["plain"] and window.text_view == "plain"

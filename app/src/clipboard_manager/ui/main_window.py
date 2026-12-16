@@ -1,8 +1,10 @@
-"""Main history window: header, search, filters and the item list."""
+"""Main history window (DCXI look): action bar, the item list on the left, a preview of
+the selected item on the desk, and a status bar."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from PySide6.QtCore import (
     QEvent,
@@ -16,6 +18,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QAction,
     QCloseEvent,
     QColor,
     QCursor,
@@ -25,7 +28,6 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QPixmap,
-    QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -36,7 +38,11 @@ from PySide6.QtWidgets import (
     QListView,
     QMainWindow,
     QMenu,
+    QSizePolicy,
+    QSplitter,
     QStackedWidget,
+    QStatusBar,
+    QToolBar,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -45,15 +51,20 @@ from PySide6.QtWidgets import (
 from clipboard_manager import APP_NAME
 from clipboard_manager.actions import AppActions
 from clipboard_manager.store import ItemSummary
-from clipboard_manager.theme import SUCCESS, refresh_app_stylesheet
+from clipboard_manager.theme import PAUSED, SUCCESS, icon_color, refresh_app_stylesheet
 from clipboard_manager.ui import icons
+from clipboard_manager.ui.detail_dialogs import save_image_as
 from clipboard_manager.ui.history_view import (
     FILTER_ALL,
     FILTERS,
+    KIND_LABELS,
     HistoryDelegate,
     HistoryModel,
     filter_items,
+    format_size,
+    format_timestamp,
 )
+from clipboard_manager.ui.preview import PreviewDesk
 
 NAVIGATION_KEYS = {
     Qt.Key.Key_Up,
@@ -63,7 +74,6 @@ NAVIGATION_KEYS = {
 }
 
 
-PAUSED_COLOR = QColor(245, 158, 11)
 THEME_EVENTS = {
     QEvent.Type.PaletteChange,
     QEvent.Type.ApplicationPaletteChange,
@@ -85,7 +95,7 @@ def _dot(color: QColor) -> QIcon:
 
 
 class StatusIndicator(QToolButton):
-    """Pill in the header: monitoring state; a click pauses or resumes."""
+    """Pill in the status bar: monitoring state; a click pauses or resumes."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -98,7 +108,7 @@ class StatusIndicator(QToolButton):
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
-        self.setIcon(_dot(PAUSED_COLOR if paused else SUCCESS))
+        self.setIcon(_dot(PAUSED if paused else SUCCESS))
         self.setText("Paused" if paused else "Monitoring")
         self.setToolTip(
             "Clipboard monitoring is paused. Click to resume."
@@ -128,60 +138,63 @@ class _HoverTracker(QObject):
         self._view.viewport().update()
 
 
+@dataclass
+class PreviewData:
+    text: str = ""
+    html: str | None = None
+    png: bytes | None = None
+
+
+PreviewLoader = Callable[[ItemSummary], PreviewData | None]
+
+
 class MainWindow(QMainWindow):
     hidden = Signal()
     activate_requested = Signal(int)  # Enter: default action
     action_requested = Signal(int, str)  # copy, paste, copy_plain, details, pin, unpin, delete
     delete_selection_requested = Signal(list)  # several selected items (ids)
+    text_view_changed = Signal(str)  # "formatted" or "plain"
+    copy_text_requested = Signal(str)  # text selected in the preview, copied with Ctrl+C
 
     def __init__(
-        self, actions: AppActions, thumbnail_loader: Callable[[int], bytes | None] = lambda _i: None
+        self,
+        actions: AppActions,
+        thumbnail_loader: Callable[[int], bytes | None] = lambda _i: None,
+        preview_loader: PreviewLoader | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(480, 640)
-        self._build_menus(actions)
+        self.resize(1000, 660)
+        self.setMinimumSize(720, 460)
         self._all_items: list[ItemSummary] = []
         self.minimize_to_tray = True
         self._search_text: Callable[[ItemSummary], str] = lambda item: item.preview.casefold()
+        self._preview_loader = preview_loader
+        self._preview_key: tuple | None = None
+        self.text_view = "formatted"
 
         self._actions = actions
         self._restyle_pending = False
+        self._icon_actions: list[tuple[QAction, str]] = []
+        self._create_actions()
+        self._build_menus(actions)
+        self._build_toolbar(actions)
 
-        central = QWidget(self)
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        # Library pane (left): search, filters, count and the item cards
+        library = QWidget()
+        library.setObjectName("Library")
+        library.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        library.setMinimumWidth(340)
+        library_layout = QVBoxLayout(library)
+        library_layout.setContentsMargins(0, 0, 0, 0)
+        library_layout.setSpacing(0)
 
-        # Header: title, monitoring status, settings
-        header = QWidget()
-        header.setObjectName("Header")
-        header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(14, 8, 8, 8)
-        header_layout.setSpacing(6)
-        title = QLabel(APP_NAME)
-        title.setObjectName("AppTitle")
-        self.status = StatusIndicator()
-        self.status.clicked.connect(self._toggle_paused)
-        self.settings_button = QToolButton()
-        self.settings_button.setToolTip("Settings")
-        self.settings_button.setAccessibleName("Settings")
-        self.settings_button.setIconSize(QSize(18, 18))
-        self.settings_button.clicked.connect(actions.settings.trigger)
-        header_layout.addWidget(title)
-        header_layout.addStretch(1)
-        header_layout.addWidget(self.status)
-        header_layout.addWidget(self.settings_button)
-        layout.addWidget(header)
-
-        # Search and filters
         controls = QWidget()
         controls_layout = QVBoxLayout(controls)
         controls_layout.setContentsMargins(12, 10, 12, 8)
         controls_layout.setSpacing(8)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search (Ctrl+F)")
+        self.search.setPlaceholderText("Search text and source app (Ctrl+F)")
         self.search.setClearButtonEnabled(True)
         self._search_icon = self.search.addAction(
             icons.icon("search"), QLineEdit.ActionPosition.LeadingPosition
@@ -206,41 +219,13 @@ class MainWindow(QMainWindow):
             self._filter_keys[index] = key
             filters.addWidget(button)
         filters.addStretch(1)
+        self.count_label = QLabel()
+        self.count_label.setObjectName("Meta")
+        filters.addWidget(self.count_label)
         self.filter_group.idClicked.connect(lambda _id: self.apply_filter())
-
-        # Shown at the right of the filters while several items are selected (in the same
-        # row, so the list does not move when the selection changes)
-        self.selection_bar = QWidget()
-        self.selection_bar.setObjectName("Toolbar")
-        bar_layout = QHBoxLayout(self.selection_bar)
-        bar_layout.setContentsMargins(0, 0, 0, 0)
-        bar_layout.setSpacing(0)
-        self.selection_label = QLabel()
-        self.selection_label.setObjectName("Meta")
-        bar_layout.addWidget(self.selection_label)
-        bar_layout.addSpacing(4)
-        self._bar_buttons: list[tuple[QToolButton, str]] = []
-        for icon_name, text, action, tooltip in (
-            ("copy", "Copy", "copy", "Copy (works with one item at a time)"),
-            ("delete", "Delete", "delete", "Delete the selected items (Del)"),
-            ("close", "", "clear", "Clear the selection (Esc)"),
-        ):
-            button = QToolButton()
-            button.setText(text)
-            button.setToolTip(tooltip)
-            button.setAccessibleName(text or tooltip)
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-            button.setIconSize(QSize(16, 16))
-            button.clicked.connect(lambda _c=False, a=action: self._on_bar_action(a))
-            button.setEnabled(action != "copy")
-            bar_layout.addWidget(button)
-            self._bar_buttons.append((button, icon_name))
-        self.selection_bar.hide()
-        filters.addWidget(self.selection_bar)
         controls_layout.addLayout(filters)
-        layout.addWidget(controls)
+        library_layout.addWidget(controls)
 
-        # List
         self.model = HistoryModel(thumbnail_loader)
         self.list = QListView()
         self.list.setObjectName("History")
@@ -252,6 +237,7 @@ class MainWindow(QMainWindow):
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._restoring_selection = False
         self.list.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        self.list.selectionModel().currentChanged.connect(lambda *_: self._selection_updated())
         self.list.setUniformItemSizes(True)
         self.list.setMouseTracking(True)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -271,11 +257,38 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.empty_hint)
         self.stack.addWidget(self.list)
-        layout.addWidget(self.stack, 1)
+        library_layout.addWidget(self.stack, 1)
 
-        self.setCentralWidget(central)
+        # Preview (right): the selected item on the desk
+        self.desk = PreviewDesk()
+        self.desk.copy_text.connect(self.copy_text_requested)
 
-        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.focus_search)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setObjectName("Main")
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(1)
+        self.splitter.addWidget(library)
+        self.splitter.addWidget(self.desk)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([420, 580])
+        self.setCentralWidget(self.splitter)
+
+        # Status bar: facts about the selected item; monitoring state on the right
+        status_bar = QStatusBar()
+        status_bar.setObjectName("StatusBar")
+        status_bar.setSizeGripEnabled(False)
+        self.info_label = QLabel()
+        status_bar.addWidget(self.info_label, 1)
+        self.status = StatusIndicator()
+        self.status.clicked.connect(self._toggle_paused)
+        status_bar.addPermanentWidget(self.status)
+        self.setStatusBar(status_bar)
+
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(40)  # browsing with the arrow keys stays smooth
+        self._preview_timer.timeout.connect(self._update_preview)
 
         # Keep relative times ("5 min ago") current while the window is open.
         self._clock = QTimer(self)
@@ -284,15 +297,110 @@ class MainWindow(QMainWindow):
         self._update_icons()
         self.apply_filter()
 
-    # Menus -----------------------------------------------------------------------
+    # Actions, menus and toolbar -----------------------------------------------------------
+
+    def _action(self, name: str, text: str, icon_text: str, tooltip: str, handler) -> QAction:
+        action = QAction(text, self)
+        action.setIconText(icon_text)
+        action.setToolTip(tooltip)
+        action.triggered.connect(handler)
+        self._icon_actions.append((action, name))
+        return action
+
+    def _create_actions(self) -> None:
+        request = self._request
+        self.copy_action = self._action(
+            "copy", "&Copy\tEnter", "Copy", "Copy (Enter)", lambda: request("copy")
+        )
+        self.paste_action = self._action(
+            "paste",
+            "&Paste into previous window",
+            "Paste",
+            "Paste into the window you were working in",
+            lambda: request("paste"),
+        )
+        self.copy_plain_action = self._action(
+            "text",
+            "Copy as plain &text",
+            "Plain text",
+            "Copy as plain text, without formatting",
+            lambda: request("copy_plain"),
+        )
+        self.pin_action = self._action(
+            "pin", "P&in", "Pin", "Pin: never deleted automatically", self._toggle_pin
+        )
+        self.delete_action = self._action(
+            "delete", "&Delete\tDel", "Delete", "Delete (Del)", lambda: request("delete")
+        )
+        self.details_action = self._action(
+            "details",
+            "&Open in window",
+            "Open",
+            "Open in a separate window (double-click)",
+            lambda: request("details"),
+        )
+        self.save_action = self._action(
+            "save", "&Save image as…", "Save as", "Save the image as a file", self._save_image
+        )
+        self.formatted_action = self._action(
+            "format",
+            "Show &formatting",
+            "Formatted",
+            "Show formatted text with its formatting, or as plain text",
+            self._toggle_formatted,
+        )
+        self.formatted_action.setCheckable(True)
+        self.formatted_action.setChecked(True)
+        self.fit_action = self._action(
+            "fit",
+            "&Fit to window",
+            "Fit",
+            "Fit the image to the window",
+            lambda: self.desk.set_fit(True),
+        )
+        self.actual_action = self._action(
+            "actual",
+            "&Actual size (100%)",
+            "100%",
+            "Actual size (100%)",
+            lambda: self.desk.set_fit(False),
+        )
+        self.select_all_action = QAction("Select &all\tCtrl+A", self)
+        self.select_all_action.triggered.connect(self.list_select_all)
+        self.find_action = QAction("&Find", self)
+        self.find_action.setShortcut(QKeySequence.StandardKey.Find)
+        self.find_action.triggered.connect(self.focus_search)
+        self.addAction(self.find_action)
 
     def _build_menus(self, actions: AppActions) -> None:
         bar = self.menuBar()
         file_menu = bar.addMenu("&File")
-        close_action = file_menu.addAction("Close window")
-        close_action.triggered.connect(self.hide)
+        file_menu.addAction(self.save_action)
         file_menu.addSeparator()
+        file_menu.addAction(actions.settings)
+        file_menu.addSeparator()
+        close_action = file_menu.addAction("Close window\tEsc")
+        close_action.triggered.connect(self.hide)
         file_menu.addAction(actions.exit)
+
+        edit_menu = bar.addMenu("&Edit")
+        edit_menu.addAction(self.copy_action)
+        edit_menu.addAction(self.paste_action)
+        edit_menu.addAction(self.copy_plain_action)
+        edit_menu.addSeparator()
+        edit_menu.addAction(self.pin_action)
+        edit_menu.addAction(self.delete_action)
+        edit_menu.addSeparator()
+        edit_menu.addAction(self.select_all_action)
+        edit_menu.addAction(self.find_action)
+
+        view_menu = bar.addMenu("&View")
+        view_menu.addAction(self.formatted_action)
+        view_menu.addSeparator()
+        view_menu.addAction(self.fit_action)
+        view_menu.addAction(self.actual_action)
+        view_menu.addSeparator()
+        view_menu.addAction(self.details_action)
 
         history_menu = bar.addMenu("&History")
         history_menu.addAction(actions.pause_monitoring)
@@ -300,11 +408,47 @@ class MainWindow(QMainWindow):
         history_menu.addSeparator()
         history_menu.addAction(actions.clear_history)
 
-        tools_menu = bar.addMenu("&Tools")
-        tools_menu.addAction(actions.settings)
-
-        help_menu = bar.addMenu("H&elp")
+        help_menu = bar.addMenu("&Help")
         help_menu.addAction(actions.about)
+
+    def _build_toolbar(self, actions: AppActions) -> None:
+        bar = QToolBar("Actions")
+        bar.setObjectName("Tools")
+        bar.setMovable(False)
+        bar.setFloatable(False)
+        bar.setIconSize(QSize(20, 20))
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        groups = [
+            [self.paste_action, self.copy_plain_action],
+            [self.pin_action, self.delete_action],
+            [self.formatted_action, self.fit_action, self.actual_action],
+            [self.details_action, self.save_action],
+        ]
+        for number, group in enumerate(groups):
+            if number:
+                bar.addSeparator()
+            for action in group:
+                bar.addAction(action)
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        bar.addWidget(spacer)
+        self.settings_tool = QAction(self)
+        self.settings_tool.setToolTip("Settings")
+        self.settings_tool.triggered.connect(actions.settings.trigger)
+        self._icon_actions.append((self.settings_tool, "settings"))
+        bar.addAction(self.settings_tool)
+        bar.addAction(self.copy_action)
+        for action in (
+            self.fit_action,
+            self.actual_action,
+            self.details_action,
+            self.settings_tool,
+        ):
+            bar.widgetForAction(action).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        bar.widgetForAction(self.copy_action).setObjectName("primary")
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
+        self.toolbar = bar
 
     # Items and filtering ---------------------------------------------------------
 
@@ -358,6 +502,7 @@ class MainWindow(QMainWindow):
                 self.stack.setCurrentWidget(self.list)
         finally:
             self._restoring_selection = False
+        self._update_count()
         self._selection_updated()
         if not visible:
             if self._all_items:
@@ -383,12 +528,128 @@ class MainWindow(QMainWindow):
 
     def _selection_updated(self) -> None:
         ids = self.selected_ids()
-        multi = len(ids) > 1
-        self.delegate.multi_selection = multi
-        self.selection_bar.setVisible(multi)
-        if multi:
-            self.selection_label.setText(f"{len(ids)} selected")
+        self.delegate.multi_selection = len(ids) > 1
+        self._update_count()
+        self._update_actions()
+        self._update_info()
+        self._preview_timer.start()
         self.list.viewport().update()
+
+    def _update_count(self) -> None:
+        selected = len(self.selected_ids())
+        visible, total = self.model.rowCount(), len(self._all_items)
+        if selected > 1:
+            text = f"{selected} selected"
+        elif visible == total:
+            text = f"{total} item{'s' if total != 1 else ''}"
+        else:
+            text = f"{visible} of {total}"
+        self.count_label.setText(text)
+
+    def _single_item(self) -> ItemSummary | None:
+        """The current item, or None while several items (or none) are selected."""
+        return self.current_item() if len(self.selected_ids()) == 1 else None
+
+    def _update_actions(self) -> None:
+        """Commands that cannot act right now look disabled (no dead clicks)."""
+        item = self._single_item()
+        single = item is not None
+        image = single and item.kind == "image"
+        formatted = single and item.kind != "image" and item.has_formatting
+        for action in (self.copy_action, self.paste_action, self.pin_action, self.details_action):
+            action.setEnabled(single)
+        self.copy_plain_action.setEnabled(formatted)
+        self.formatted_action.setEnabled(formatted)
+        for action in (self.save_action, self.fit_action, self.actual_action):
+            action.setEnabled(image)
+        self.delete_action.setEnabled(bool(self.selected_ids()))
+        pinned = single and item.pinned
+        self.pin_action.setText("Unp&in" if pinned else "P&in")
+        self.pin_action.setIconText("Unpin" if pinned else "Pin")
+        self.pin_action.setToolTip(
+            "Unpin: can be deleted automatically again"
+            if pinned
+            else "Pin: never deleted automatically"
+        )
+        self._set_icon(self.pin_action, "unpin" if pinned else "pin")
+
+    def _update_info(self) -> None:
+        ids = self.selected_ids()
+        item = self._single_item()
+        if len(ids) > 1:
+            text = f"{len(ids)} items selected. Press Del to delete them."
+        elif item is None:
+            text = ""
+        else:
+            parts = [KIND_LABELS.get(item.kind, item.kind)]
+            if item.kind == "image" and item.width and item.height:
+                parts.append(f"{item.width} × {item.height} px")
+            parts.append(format_size(item.size))
+            if item.has_formatting:
+                parts.append("formatted")
+            parts.append(f"copied {format_timestamp(item.copied_at)}")
+            if item.source_app:
+                parts.append(f"from {item.source_app}")
+            if item.pinned:
+                parts.append("pinned")
+            text = "  •  ".join(parts)
+        self.info_label.setText(text)
+
+    def _update_preview(self) -> None:
+        ids = self.selected_ids()
+        item = self._single_item()
+        if len(ids) > 1:
+            key: tuple = ("multi", len(ids))
+            if key != self._preview_key:
+                self.desk.show_hint(f"{len(ids)} items selected")
+        elif item is None:
+            key = ("none", bool(self._all_items))
+            if key != self._preview_key:
+                self.desk.show_hint("" if self._all_items else "Copied items appear here.")
+        else:
+            key = ("item", item.id, self.text_view)
+            if key != self._preview_key:
+                data = self._preview_loader(item) if self._preview_loader else None
+                if data is None:
+                    self.desk.show_text(item.preview, None, False)
+                elif data.png is not None:
+                    self.desk.show_image(data.png)
+                else:
+                    self.desk.show_text(data.text, data.html, self.text_view == "formatted")
+        self._preview_key = key
+
+    def refresh_preview(self) -> None:
+        """Load the preview again (e.g. after the item's content was changed)."""
+        self._preview_key = None
+        self._update_preview()
+
+    def set_text_view(self, mode: str) -> None:
+        self.text_view = mode
+        self.formatted_action.setChecked(mode == "formatted")
+        self._update_preview()
+
+    def _toggle_formatted(self) -> None:
+        mode = "formatted" if self.formatted_action.isChecked() else "plain"
+        self.text_view = mode
+        self._update_preview()
+        self.text_view_changed.emit(mode)
+
+    def _toggle_pin(self) -> None:
+        item = self._single_item()
+        if item is not None:
+            self.action_requested.emit(item.id, "unpin" if item.pinned else "pin")
+
+    def _save_image(self) -> None:
+        item = self._single_item()
+        if item is None or item.kind != "image" or self._preview_loader is None:
+            return
+        data = self._preview_loader(item)
+        if data is not None and data.png:
+            save_image_as(self, data.png)
+
+    def list_select_all(self) -> None:
+        self.list.selectAll()
+        self.list.setFocus()
 
     def clear_selection(self) -> None:
         """Keep only the current item selected."""
@@ -402,12 +663,6 @@ class MainWindow(QMainWindow):
         self.list.selectionModel().setCurrentIndex(
             self.model.index(row), QItemSelectionModel.SelectionFlag.ClearAndSelect
         )
-
-    def _on_bar_action(self, action: str) -> None:
-        if action == "clear":
-            self.clear_selection()
-        else:
-            self._request(action)
 
     def _request(self, action: str) -> None:
         """Run an action on the current item. With several items selected only Delete is
@@ -448,7 +703,7 @@ class MainWindow(QMainWindow):
                 return True
             if event.matches(QKeySequence.StandardKey.SelectAll) and not self.search.text():
                 # Ctrl+A in the empty search box selects all items.
-                self.list.selectAll()
+                self.list_select_all()
                 return True
         elif obj is self.list:
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -560,10 +815,18 @@ class MainWindow(QMainWindow):
 
     # Theme -------------------------------------------------------------------------
 
+    def _set_icon(self, action: QAction, name: str) -> None:
+        c = self.delegate.colors
+        color = c.accent_text if action is self.copy_action else icon_color(name, c)
+        action.setIcon(icons.icon(name, color))
+
     def _update_icons(self) -> None:
-        self.settings_button.setIcon(icons.icon("settings"))
-        for button, icon_name in self._bar_buttons:
-            button.setIcon(icons.icon(icon_name))
+        """Icons in their group colors; rebuilt after a theme change."""
+        for action, name in self._icon_actions:
+            if action is self.pin_action:
+                item = self._single_item()
+                name = "unpin" if item is not None and item.pinned else "pin"
+            self._set_icon(action, name)
         self._search_icon.setIcon(icons.icon("search", self.delegate.colors.subtle_text))
 
     def _restyle(self) -> None:
@@ -573,6 +836,7 @@ class MainWindow(QMainWindow):
         self.delegate.refresh_colors()
         self._update_icons()
         self.list.viewport().update()
+        self.desk.sheet.update()
 
     def show_on_cursor_screen(self) -> None:
         """Show the window centred on the monitor where the mouse cursor is."""

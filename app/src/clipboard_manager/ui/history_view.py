@@ -31,7 +31,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolTip
 
 from clipboard_manager.store import ItemSummary
-from clipboard_manager.theme import DANGER, Colors, colors
+from clipboard_manager.theme import DANGER, Colors, colors, icon_color
 from clipboard_manager.ui import icons
 
 FILTER_ALL = "all"
@@ -215,10 +215,8 @@ class HistoryDelegate(QStyledItemDelegate):
 
     def buttons(self, item: ItemSummary, rect: QRect) -> list[RowButton]:
         specs = [
-            ("details", "details", "Details"),
-            ("copy", "copy", "Copy"),
             ("unpin", "unpin", "Unpin") if item.pinned else ("pin", "pin", "Pin"),
-            ("delete", "delete", "Delete"),
+            ("delete", "delete", "Delete (Del)"),
         ]
         card = self.card_rect(rect)
         size = self.BUTTON_SIZE
@@ -255,7 +253,7 @@ class HistoryDelegate(QStyledItemDelegate):
         # Card: surface, hover tint, selection = accent border on a soft accent fill
         body = QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5)
         painter.setPen(QPen(c.border, 1))
-        painter.setBrush(c.surface)
+        painter.setBrush(c.card)
         painter.drawRoundedRect(body, self.RADIUS, self.RADIUS)
         if selected:
             painter.setBrush(c.accent_soft)
@@ -297,7 +295,8 @@ class HistoryDelegate(QStyledItemDelegate):
             glyph = 16 if self.compact else 20
             icon_rect = QRect(0, 0, glyph, glyph)
             icon_rect.moveCenter(box.center())
-            icons.icon(KIND_ICONS.get(item.kind, "text"), c.subtle_text).paint(painter, icon_rect)
+            kind_icon = KIND_ICONS.get(item.kind, "text")
+            icons.icon(kind_icon, icon_color(kind_icon, c)).paint(painter, icon_rect)
 
         # Buttons (on hover / selection); a pinned item always shows its pin
         show_buttons = self._show_buttons(option, index.row())
@@ -307,8 +306,8 @@ class HistoryDelegate(QStyledItemDelegate):
             for button in buttons:
                 self._paint_button(painter, button)
         elif item.pinned:
-            pin_rect = buttons[2].rect
-            self._paint_icon(painter, pin_rect, "pin", c.accent)
+            pin_rect = buttons[0].rect
+            self._paint_icon(painter, pin_rect, "pin", icon_color("pin", c))
             text_right = pin_rect.left() - 6
 
         # Texts: preview (semibold) and details (subtle)
@@ -349,7 +348,8 @@ class HistoryDelegate(QStyledItemDelegate):
 
     def _paint_button(self, painter: QPainter, button: RowButton) -> None:
         c = self.colors
-        color = c.text
+        # Pin in its group color; Delete stays neutral until hovered (then red)
+        color = c.text if button.action == "delete" else icon_color(button.icon, c)
         if not self.button_enabled(button.action):
             color = QColor(c.text)
             color.setAlphaF(0.3)

@@ -59,18 +59,18 @@ def test_delete_many(tmp_path):
         service.shutdown()
 
 
-def test_selection_bar_has_only_delete_enabled(qtbot):
+def test_only_delete_is_enabled_for_several_items(qtbot):
     window = _window(qtbot)
-    assert not window.selection_bar.isVisibleTo(window)
+    assert window.copy_action.isEnabled() and window.delete_action.isEnabled()
     window.select_row(0)
     _add_to_selection(window, 2)
     assert window.selected_ids() == [1, 3]
-    assert window.selection_bar.isVisibleTo(window)
-    assert window.selection_label.text() == "2 selected"
-    enabled = {button.text(): button.isEnabled() for button, _ in window._bar_buttons}
-    assert enabled == {"Copy": False, "Delete": True, "": True}
+    assert window.count_label.text() == "2 selected"
+    assert window.delete_action.isEnabled()
+    for action in (window.copy_action, window.paste_action, window.pin_action):
+        assert not action.isEnabled()
     assert window.delegate.button_enabled("delete")
-    assert not window.delegate.button_enabled("copy")
+    assert not window.delegate.button_enabled("pin")
 
 
 def test_ctrl_a_in_empty_search_selects_all(qtbot):
@@ -91,15 +91,15 @@ def test_only_delete_acts_on_the_selection(qtbot):
     window.select_row(1)
     _add_to_selection(window, 0)
     qtbot.keyClick(window.list, Qt.Key.Key_Return)  # no copy / paste of several items
-    window._on_row_button(1, "copy")
+    window._on_row_button(1, "pin")
     assert activated == [] and actions == []
     qtbot.keyClick(window.list, Qt.Key.Key_Delete)
     window._on_row_button(2, "delete")
     assert deletes == [[1, 2], [1, 2]]
     qtbot.keyClick(window, Qt.Key.Key_Escape)  # Esc first clears the selection
     assert len(window.selected_ids()) == 1
-    assert not window.selection_bar.isVisibleTo(window)
-    assert window.delegate.button_enabled("copy")
+    assert window.copy_action.isEnabled()
+    assert window.delegate.button_enabled("pin")
 
 
 def test_selection_survives_a_list_update(qtbot):

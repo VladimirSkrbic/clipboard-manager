@@ -39,8 +39,8 @@ packaged with PyInstaller as a single EXE and as a portable ZIP.
 | `logging_setup.py` | Rotating log (1 MB x 5); never logs clipboard content | done |
 | `errors.py` | Unhandled exceptions → log + dialog pointing to the log | done |
 | `icons.py` | App and tray icon drawn with QPainter; ICO writer used by the build | done |
-| `theme.py` | Colors derived from the system palette; styles for app-specific widgets (by objectName) | done |
-| `ui/icons.py` | Line icons drawn in code (24 px grid, 1.6 px stroke), tinted with the theme's text color | done |
+| `theme.py` | Colors derived from the system palette (rail, surface, card, desk canvas); icon colors by group; styles for app-specific widgets (by objectName) | done |
+| `ui/icons.py` | Line icons drawn in code (24 px grid, 1.6 px stroke), tinted per group (`theme.icon_color`) | done |
 | `ui/toast.py` | Short "Copied" message over the window, without taking the focus | done |
 | `win32/api.py` | ctypes declarations | done |
 | `win32/single_instance.py` | Named mutex `Local\ClipboardManager.SingleInstance`; wakes the running instance | done |
@@ -55,6 +55,8 @@ packaged with PyInstaller as a single EXE and as a portable ZIP.
 | `history.py` | Worker thread for conversion and storage; copy back to the clipboard | done |
 | `ui/history_view.py` | List model, filtering + search, card delegate with buttons | done |
 | `ui/detail_dialogs.py` | Text and image detail views | done |
+| `ui/preview.py` | Preview desk: selected text as a page, image with a soft shadow, fit / 100% | done |
+| `ui/main_window.py` | History window: action bar (Copy as primary), library pane, preview desk, status bar; menus with every command | done |
 | `win32/input.py` | Paste mode: previous window, UIPI check, `SendInput` Ctrl+V | done |
 | `win32/shortcut.py` | `.lnk` files via `IShellLinkW` (COM through ctypes); autostart shortcut in the Startup folder | done |
 | `win32/processes.py` | Running programs with windows (for excluded applications) | done |

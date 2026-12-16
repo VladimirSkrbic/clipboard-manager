@@ -121,9 +121,10 @@ def test_layout_and_menus(window):
     assert [b.text() for b in window.filter_group.buttons()] == [label for label, _ in FILTERS]
     assert [a.text() for a in window.menuBar().actions()] == [
         "&File",
+        "&Edit",
+        "&View",
         "&History",
-        "&Tools",
-        "H&elp",
+        "&Help",
     ]
 
 
@@ -221,11 +222,11 @@ def test_row_buttons_and_click(qapp):
     delegate = HistoryDelegate(model)
     rect = QRect(0, 0, 400, 58)
     buttons = delegate.buttons(ITEMS[0], rect)
-    assert [b.action for b in buttons] == ["details", "copy", "pin", "delete"]
-    assert [b.action for b in delegate.buttons(ITEMS[3], rect)][2] == "unpin"
+    assert [b.action for b in buttons] == ["pin", "delete"]
+    assert [b.action for b in delegate.buttons(ITEMS[3], rect)][0] == "unpin"
     assert all(rect.contains(b.rect) for b in buttons)
     hit = delegate.button_at(ITEMS[0], rect, buttons[1].rect.center())
-    assert hit.action == "copy"
+    assert hit.action == "delete"
     assert delegate.button_at(ITEMS[0], rect, QPoint(50, 20)) is None
 
 

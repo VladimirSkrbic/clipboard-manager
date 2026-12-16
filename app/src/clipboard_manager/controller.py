@@ -25,7 +25,7 @@ from clipboard_manager.store import ItemSummary
 from clipboard_manager.ui.about import about_dialog
 from clipboard_manager.ui.detail_dialogs import ImageDetailDialog, TextDetailDialog
 from clipboard_manager.ui.first_launch import FirstLaunchDialog
-from clipboard_manager.ui.main_window import MainWindow
+from clipboard_manager.ui.main_window import MainWindow, PreviewData
 from clipboard_manager.ui.settings_dialog import SettingsContext, SettingsDialog
 from clipboard_manager.ui.toast import Toast
 from clipboard_manager.win32 import api
@@ -74,8 +74,15 @@ class AppController(QObject):
         self._toast: Toast | None = None
 
         # The store object changes when the data location is moved, so look it up each time.
-        self.window = MainWindow(self.actions, lambda i: self.history.store.get_thumbnail(i))
+        self.window = MainWindow(
+            self.actions,
+            lambda i: self.history.store.get_thumbnail(i),
+            self._preview_data,
+        )
         self.window.set_search_provider(self.history.search_text)
+        self.window.set_text_view(settings.text_view)
+        self.window.text_view_changed.connect(self._set_text_view)
+        self.window.copy_text_requested.connect(self.copy_text)
         self.autostart = Autostart()
         self._removing = False
         self._list_outdated = True
@@ -338,9 +345,23 @@ class AppController(QObject):
         dialog.activateWindow()
 
     def _set_text_view(self, mode: str) -> None:
-        """Remember Formatted / Plain text for the next detail view."""
+        """Remember Formatted / Plain text (preview and detail view)."""
         self.settings.text_view = mode
+        if self.window.text_view != mode:
+            self.window.set_text_view(mode)
         self._save_settings()
+
+    def _preview_data(self, item: ItemSummary) -> PreviewData | None:
+        """Content of an item for the preview on the desk."""
+        try:
+            if item.kind == "image":
+                png = self.history.get_png(item.id)
+                return PreviewData(png=png) if png else None
+            html = self.history.get_html(item.id) if item.has_formatting else None
+            return PreviewData(text=self.history.get_text(item.id) or "", html=html)
+        except Exception:
+            log.exception("Loading the preview failed")
+            return None
 
     def _forget_dialog(self, dialog) -> None:
         if dialog in self._details:

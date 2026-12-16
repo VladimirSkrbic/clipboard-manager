@@ -258,6 +258,13 @@ def _clear(p: QPainter, c: QColor) -> None:
     _stroke(p, c, _line_path((8, 20.5), (9.5, 16.5)))
 
 
+def _format(p: QPainter, c: QColor) -> None:
+    # Letter A with an underline: formatted text
+    _stroke(p, c, _line_path((6.5, 17), (12, 4), (17.5, 17)))
+    _stroke(p, c, _line_path((8.5, 12.5), (15.5, 12.5)))
+    _stroke(p, c, _line_path((5, 20.5), (19, 20.5)))
+
+
 _DRAWERS: dict[str, Draw] = {
     "check": _check,
     "close": _close,
@@ -280,6 +287,7 @@ _DRAWERS: dict[str, Draw] = {
     "pause": _pause,
     "play": _play,
     "clear": _clear,
+    "format": _format,
 }
 
 _cache: dict[tuple[str, str], QIcon] = {}
