@@ -1,6 +1,10 @@
-"""Clipboard Manager: a portable Windows tray app that keeps a local clipboard history."""
+"""DCXI ClipboardManager: a portable Windows tray app that keeps a local clipboard history."""
 
-__version__ = "0.1.4"
+__version__ = "0.1.7"
 
-APP_NAME = "Clipboard Manager"
+APP_NAME = "DCXI ClipboardManager"
+APP_AUTHOR = "Vladimir Skrbic"
+# Internal identifiers (mutex, window messages, clipboard marker, key entropy) keep the
+# original "ClipboardManager" names, so existing data and running instances still match.
 APP_ID = "ClipboardManager"
+LEGACY_APP_NAME = "Clipboard Manager"  # data folder and autostart name before 0.1.6

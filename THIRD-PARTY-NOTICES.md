@@ -1,6 +1,6 @@
 # Third-party notices
 
-Clipboard Manager is distributed together with the following third-party components.
+DCXI ClipboardManager is distributed together with the following third-party components.
 They are included unmodified and are dynamically linked.
 
 ## Qt for Python (PySide6-Essentials, Shiboken6) and Qt 6

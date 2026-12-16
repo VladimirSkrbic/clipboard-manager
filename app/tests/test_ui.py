@@ -208,6 +208,8 @@ def test_escape_hides_and_close_only_hides(window, qtbot):
 def test_pause_indicator(window):
     window.set_paused(True)
     assert "Paused" in window.status.text()
+    window.set_paused(False)
+    assert "Monitoring" in window.status.text()
 
 
 # Delegate ---------------------------------------------------------------------------

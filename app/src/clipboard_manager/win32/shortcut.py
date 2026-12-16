@@ -10,6 +10,8 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
+from clipboard_manager import APP_NAME, LEGACY_APP_NAME
+
 log = logging.getLogger(__name__)
 
 ole32 = ctypes.WinDLL("ole32")
@@ -22,7 +24,8 @@ STGM_READ = 0x0
 SLGP_RAWPATH = 0x4
 MAX_PATH = 260
 
-AUTOSTART_NAME = "Clipboard Manager.lnk"
+AUTOSTART_NAME = f"{APP_NAME}.lnk"
+LEGACY_AUTOSTART_NAME = f"{LEGACY_APP_NAME}.lnk"  # before the rename
 
 
 class GUID(ctypes.Structure):
@@ -233,23 +236,32 @@ def launch_command() -> tuple[str, str, str]:
 
 class Autostart:
     def __init__(self, folder: Path | None = None) -> None:
-        self.path = (folder or startup_folder()) / AUTOSTART_NAME
+        folder = folder or startup_folder()
+        self.path = folder / AUTOSTART_NAME
+        self.legacy_path = folder / LEGACY_AUTOSTART_NAME
 
     def is_enabled(self) -> bool:
         return self.path.exists()
 
     def enable(self) -> None:
         target, args, workdir = launch_command()
-        create_shortcut(self.path, target, args, workdir, "Clipboard Manager")
+        create_shortcut(self.path, target, args, workdir, APP_NAME)
         log.info("Autostart shortcut created")
 
     def disable(self) -> None:
-        if self.path.exists():
-            self.path.unlink()
-            log.info("Autostart shortcut removed")
+        for path in (self.path, self.legacy_path):
+            if path.exists():
+                path.unlink()
+                log.info("Autostart shortcut removed")
 
     def refresh(self) -> None:
         """Point an existing shortcut to the running EXE (a new version has a new name)."""
+        if self.legacy_path.exists():
+            # Shortcut of a version before the rename: replace it with one under the new name.
+            self.enable()
+            self.legacy_path.unlink()
+            log.info("Autostart shortcut renamed")
+            return
         if not self.is_enabled():
             return
         target, args, _workdir = launch_command()

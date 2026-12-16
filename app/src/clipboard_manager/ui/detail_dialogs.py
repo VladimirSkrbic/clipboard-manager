@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QAction, QImage, QKeySequence, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -17,12 +18,16 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStackedWidget,
+    QTextBrowser,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from clipboard_manager import APP_NAME
 from clipboard_manager.store import ItemSummary
+from clipboard_manager.ui import icons
 from clipboard_manager.ui.history_view import KIND_LABELS, format_size, format_timestamp
 
 
@@ -34,10 +39,11 @@ def _info_text(item: ItemSummary, extra: list[str]) -> str:
     return "  ·  ".join(parts)
 
 
-class _TextView(QPlainTextEdit):
-    """Read-only text whose copy goes through the app (so it is not recorded again)."""
+class _CopyThroughApp:
+    """Mixin for read-only text views: Ctrl+C and the context menu copy through the app,
+    so the copied text is not recorded again."""
 
-    copy_selection = Signal()
+    copy_selection: Signal
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt API)
         if event.matches(QKeySequence.StandardKey.Copy):
@@ -47,68 +53,166 @@ class _TextView(QPlainTextEdit):
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt API)
         menu = QMenu(self)
-        copy = menu.addAction("Copy Selection")
+        copy = menu.addAction("Copy selection")
         copy.setEnabled(self.textCursor().hasSelection())
         copy.triggered.connect(self.copy_selection.emit)
         menu.addSeparator()
-        menu.addAction("Select All", self.selectAll)
+        menu.addAction("Select all", self.selectAll)
         menu.exec(event.globalPos())
+
+
+class _TextView(_CopyThroughApp, QPlainTextEdit):
+    copy_selection = Signal()
+
+
+class _FormattedView(_CopyThroughApp, QTextBrowser):
+    """Shows the HTML version of an item. Nothing is loaded from outside: no images, no
+    links, no files, so viewing an item never touches the network or the disk."""
+
+    copy_selection = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Formatted content is shown as on paper (white), like in the program it came
+        # from: its colors are often fixed (e.g. black text) and unreadable on dark.
+        self.setObjectName("Formatted")
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+
+    def loadResource(self, kind, url):  # noqa: N802 (Qt API)
+        return None
+
+
+VIEW_FORMATTED = "formatted"
+VIEW_PLAIN = "plain"
 
 
 class TextDetailDialog(QDialog):
     copy_item = Signal(int, bool)  # item id, plain text only
     copy_text = Signal(str)
+    view_mode_changed = Signal(str)  # "formatted" or "plain"
 
-    def __init__(self, item: ItemSummary, text: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        item: ItemSummary,
+        text: str,
+        parent: QWidget | None = None,
+        html: str | None = None,
+        mode: str = VIEW_FORMATTED,
+    ) -> None:
         super().__init__(parent)
         self.item = item
         self.setWindowTitle(f"{KIND_LABELS.get(item.kind, 'Text')} – {APP_NAME}")
         self.resize(640, 480)
 
         info = QLabel(_info_text(item, [f"{len(text):,} characters"]))
+        info.setObjectName("Meta")
         info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
-        self.view = _TextView()
-        self.view.setReadOnly(True)
-        self.view.setPlainText(text)
-        self.view.setTextInteractionFlags(
+        selectable = (
             Qt.TextInteractionFlag.TextSelectableByMouse
             | Qt.TextInteractionFlag.TextSelectableByKeyboard
         )
-        self.view.copy_selection.connect(self._copy_selection)
-        self.view.selectionChanged.connect(self._update_buttons)
+        self.view = _TextView()
+        self.view.setReadOnly(True)
+        self.view.setPlainText(text)
+        self.view.setTextInteractionFlags(selectable)
+        self.formatted_view = _FormattedView()
+        self.formatted_view.setTextInteractionFlags(selectable)
+        if html:
+            self.formatted_view.setHtml(html)
+        for view in (self.view, self.formatted_view):
+            view.copy_selection.connect(self._copy_selection)
+            view.selectionChanged.connect(self._update_buttons)
+        self.views = QStackedWidget()
+        self.views.addWidget(self.view)
+        self.views.addWidget(self.formatted_view)
+
+        # Formatted / Plain text switch (only for items with a formatted version)
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self.formatted_button = QToolButton()
+        self.formatted_button.setText("Formatted")
+        self.plain_view_button = QToolButton()
+        self.plain_view_button.setText("Plain text")
+        for button in (self.formatted_button, self.plain_view_button):
+            button.setObjectName("Chip")
+            button.setCheckable(True)
+            self.mode_group.addButton(button)
+        self.mode_group.buttonClicked.connect(self._on_mode_clicked)
+        if not html:
+            self.formatted_button.setEnabled(False)
+            self.formatted_button.setToolTip(
+                "A formatted preview is available for HTML content (for example from Word, "
+                "Outlook, Excel or a browser)."
+                if item.has_formatting
+                else "This item has no formatting."
+            )
+        switch = QWidget()
+        switch_layout = QHBoxLayout(switch)
+        switch_layout.setContentsMargins(0, 0, 0, 0)
+        switch_layout.setSpacing(4)
+        switch_layout.addWidget(self.formatted_button)
+        switch_layout.addWidget(self.plain_view_button)
+        switch.setVisible(item.has_formatting)
+
+        top = QHBoxLayout()
+        top.addWidget(info, 1)
+        top.addWidget(switch)
 
         self.copy_button = QPushButton("Copy")
+        self.copy_button.setObjectName("primary")
         self.copy_button.setToolTip(
             "Copy the whole item" + (" with its formatting" if item.has_formatting else "")
         )
         self.copy_button.clicked.connect(lambda: self.copy_item.emit(item.id, False))
-        self.selection_button = QPushButton("Copy Selection")
+        self.selection_button = QPushButton("Copy selection")
+        self.selection_button.setToolTip("Copy the selected text as plain text")
         self.selection_button.clicked.connect(self._copy_selection)
-        self.plain_button = QPushButton("Copy as Plain Text")
+        self.plain_button = QPushButton("Copy as plain text")
         self.plain_button.clicked.connect(lambda: self.copy_item.emit(item.id, True))
         close = QPushButton("Close")
         close.clicked.connect(self.close)
 
+        if not item.has_formatting:
+            self.plain_button.hide()  # the same as Copy for plain text
         buttons = QHBoxLayout()
-        buttons.addWidget(self.copy_button)
         buttons.addWidget(self.selection_button)
         buttons.addWidget(self.plain_button)
         buttons.addStretch(1)
         buttons.addWidget(close)
+        buttons.addWidget(self.copy_button)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(info)
-        layout.addWidget(self.view, 1)
+        layout.addLayout(top)
+        layout.addWidget(self.views, 1)
         layout.addLayout(buttons)
-        self._update_buttons()
+        self.set_mode(mode)
         self.copy_button.setDefault(True)
 
+    def mode(self) -> str:
+        return VIEW_FORMATTED if self.views.currentWidget() is self.formatted_view else VIEW_PLAIN
+
+    def set_mode(self, mode: str) -> None:
+        formatted = mode == VIEW_FORMATTED and self.formatted_button.isEnabled()
+        self.views.setCurrentWidget(self.formatted_view if formatted else self.view)
+        (self.formatted_button if formatted else self.plain_view_button).setChecked(True)
+        self._update_buttons()
+
+    def current_view(self) -> QPlainTextEdit | QTextBrowser:
+        return self.views.currentWidget()
+
+    def _on_mode_clicked(self, button) -> None:
+        mode = VIEW_FORMATTED if button is self.formatted_button else VIEW_PLAIN
+        if mode != self.mode():
+            self.set_mode(mode)
+            self.view_mode_changed.emit(mode)
+
     def _update_buttons(self) -> None:
-        self.selection_button.setEnabled(self.view.textCursor().hasSelection())
+        self.selection_button.setEnabled(self.current_view().textCursor().hasSelection())
 
     def _copy_selection(self) -> None:
-        cursor = self.view.textCursor()
+        cursor = self.current_view().textCursor()
         if cursor.hasSelection():
             # Qt uses U+2029 as paragraph separator in selections.
             self.copy_text.emit(cursor.selectedText().replace(" ", "\r\n"))
@@ -142,53 +246,62 @@ class ImageDetailDialog(QDialog):
 
         dims = f"{self._image.width()} × {self._image.height()} px"
         info = QLabel(_info_text(item, [dims]))
+        info.setObjectName("Meta")
 
         self.label = QLabel()
         self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.area = _ZoomArea()
+        self.area.setObjectName("Canvas")
         self.area.setWidget(self.label)
         self.area.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.area.setWidgetResizable(False)
         self.area.zoom_step.connect(self._step)
 
-        zoom_out = QPushButton("−")
-        zoom_out.setToolTip("Zoom out (Ctrl+-)")
-        zoom_out.clicked.connect(lambda: self._step(-1))
-        zoom_in = QPushButton("+")
-        zoom_in.setToolTip("Zoom in (Ctrl++)")
-        zoom_in.clicked.connect(lambda: self._step(1))
-        fit = QPushButton("Fit")
-        fit.clicked.connect(self.fit)
-        actual = QPushButton("100%")
-        actual.clicked.connect(lambda: self.set_zoom(1.0))
+        toolbar = QWidget()
+        toolbar.setObjectName("Toolbar")
+        tools = QHBoxLayout(toolbar)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(2)
+        for icon_name, tooltip, handler in (
+            ("zoom_out", "Zoom out (Ctrl+-)", lambda: self._step(-1)),
+            ("zoom_in", "Zoom in (Ctrl++)", lambda: self._step(1)),
+            ("fit", "Fit to window", self.fit),
+            ("actual", "Actual size (100%)", lambda: self.set_zoom(1.0)),
+        ):
+            button = QToolButton()
+            button.setIcon(icons.icon(icon_name))
+            button.setIconSize(QSize(18, 18))
+            button.setToolTip(tooltip)
+            button.setAccessibleName(tooltip)
+            button.clicked.connect(handler)
+            tools.addWidget(button)
         self.zoom_label = QLabel()
+        self.zoom_label.setObjectName("Meta")
         self.zoom_label.setMinimumWidth(48)
-        for button in (zoom_out, zoom_in):
-            button.setFixedWidth(32)
+        self.zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        tools.addWidget(self.zoom_label)
 
-        copy = QPushButton("Copy Image")
+        copy = QPushButton("Copy image")
+        copy.setObjectName("primary")
         copy.clicked.connect(lambda: self.copy_item.emit(item.id, False))
-        save = QPushButton("Save Image As…")
+        save = QPushButton("Save as…")
+        save.setIcon(icons.icon("save"))
         save.clicked.connect(self.save_as)
         close = QPushButton("Close")
         close.clicked.connect(self.close)
 
-        toolbar = QHBoxLayout()
-        toolbar.addWidget(zoom_out)
-        toolbar.addWidget(zoom_in)
-        toolbar.addWidget(fit)
-        toolbar.addWidget(actual)
-        toolbar.addWidget(self.zoom_label)
-        toolbar.addStretch(1)
-        toolbar.addWidget(copy)
-        toolbar.addWidget(save)
-        toolbar.addWidget(close)
+        bottom = QHBoxLayout()
+        bottom.addWidget(toolbar)
+        bottom.addStretch(1)
+        bottom.addWidget(save)
+        bottom.addWidget(close)
+        bottom.addWidget(copy)
 
         layout = QVBoxLayout(self)
         layout.addWidget(info)
         layout.addWidget(self.area, 1)
-        layout.addLayout(toolbar)
+        layout.addLayout(bottom)
 
         for keys, handler in (
             (QKeySequence.StandardKey.ZoomIn, lambda: self._step(1)),
@@ -248,7 +361,7 @@ class ImageDetailDialog(QDialog):
     def save_as(self) -> None:
         path, selected = QFileDialog.getSaveFileName(
             self,
-            "Save Image As",
+            "Save image as",
             str(Path.home() / "Pictures" / "clipboard-image.png"),
             "PNG image (*.png);;JPEG image (*.jpg *.jpeg);;Bitmap image (*.bmp)",
         )

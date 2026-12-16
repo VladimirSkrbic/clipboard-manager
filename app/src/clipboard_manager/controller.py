@@ -13,7 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
-from clipboard_manager import APP_NAME, __version__
+from clipboard_manager import APP_NAME
 from clipboard_manager.actions import AppActions
 from clipboard_manager.appearance import apply_theme
 from clipboard_manager.history import HistoryService
@@ -22,10 +22,12 @@ from clipboard_manager.monitor import ClipboardMonitor
 from clipboard_manager.paths import AppPaths
 from clipboard_manager.settings import Settings, save_settings
 from clipboard_manager.store import ItemSummary
+from clipboard_manager.ui.about import about_dialog
 from clipboard_manager.ui.detail_dialogs import ImageDetailDialog, TextDetailDialog
 from clipboard_manager.ui.first_launch import FirstLaunchDialog
 from clipboard_manager.ui.main_window import MainWindow
 from clipboard_manager.ui.settings_dialog import SettingsContext, SettingsDialog
+from clipboard_manager.ui.toast import Toast
 from clipboard_manager.win32 import api
 from clipboard_manager.win32 import input as win_input
 from clipboard_manager.win32.hotkey import HotkeyRegistration, parse_hotkey
@@ -69,6 +71,7 @@ class AppController(QObject):
         self._items_by_id: dict[int, ItemSummary] = {}
         self._details: list = []
         self._paste_target = 0
+        self._toast: Toast | None = None
 
         # The store object changes when the data location is moved, so look it up each time.
         self.window = MainWindow(self.actions, lambda i: self.history.store.get_thumbnail(i))
@@ -226,7 +229,13 @@ class AppController(QObject):
         elif action == "delete":
             self.delete_item(item_id)
 
-    def copy_item(self, item_id: int, plain_text_only: bool = False, close: bool = True) -> bool:
+    def copy_item(
+        self,
+        item_id: int,
+        plain_text_only: bool = False,
+        close: bool = True,
+        feedback: bool = True,
+    ) -> bool:
         if not self.history.copy_to_clipboard(item_id, self.messages.hwnd, plain_text_only):
             self._notify(
                 "The item could not be copied to the clipboard.",
@@ -235,13 +244,15 @@ class AppController(QObject):
             return False
         if close and self.settings.close_after_select:
             self.window.hide()
+        elif feedback:
+            self._show_toast("Copied to clipboard")
         return True
 
     def paste_item(self, item_id: int, plain_text_only: bool = False) -> None:
         """Put the item on the clipboard, hide the window and paste into the window that was
         active before. If that is not possible, the content stays on the clipboard."""
         target = self._paste_target
-        if not self.copy_item(item_id, plain_text_only, close=False):
+        if not self.copy_item(item_id, plain_text_only, close=False, feedback=False):
             return
         self.window.hide()
         if not target or not win_input.can_paste_into(target):
@@ -284,8 +295,16 @@ class AppController(QObject):
                 return
             dialog = ImageDetailDialog(item, png, parent)
         else:
-            dialog = TextDetailDialog(item, self.history.get_text(item_id) or "", parent)
+            html = self.history.get_html(item_id) if item.has_formatting else None
+            dialog = TextDetailDialog(
+                item,
+                self.history.get_text(item_id) or "",
+                parent,
+                html=html,
+                mode=self.settings.text_view,
+            )
             dialog.copy_text.connect(self.copy_text)
+            dialog.view_mode_changed.connect(self._set_text_view)
         dialog.copy_item.connect(
             lambda i, plain: self.copy_item(i, plain_text_only=plain, close=False)
         )
@@ -295,6 +314,11 @@ class AppController(QObject):
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
+
+    def _set_text_view(self, mode: str) -> None:
+        """Remember Formatted / Plain text for the next detail view."""
+        self.settings.text_view = mode
+        self._save_settings()
 
     def _forget_dialog(self, dialog) -> None:
         if dialog in self._details:
@@ -306,6 +330,8 @@ class AppController(QObject):
                 "The text could not be copied to the clipboard.",
                 QSystemTrayIcon.MessageIcon.Warning,
             )
+            return
+        self._show_toast("Copied to clipboard")
 
     def _reload_list(self) -> None:
         try:
@@ -412,14 +438,7 @@ class AppController(QObject):
         self._app.quit()
 
     def show_about(self) -> None:
-        QMessageBox.about(
-            self._dialog_parent(),
-            f"About {APP_NAME}",
-            f"<b>{APP_NAME}</b> {__version__}<br><br>"
-            "Keeps a local history of what you copy. Data stays on this computer.<br><br>"
-            "Built with Qt for Python (PySide6), licensed under the LGPL v3. "
-            "See THIRD-PARTY-NOTICES.md for details.",
-        )
+        about_dialog(self._dialog_parent()).exec()
 
     def exit(self) -> None:
         log.info("Exit requested")
@@ -458,6 +477,15 @@ class AppController(QObject):
         self, message: str, icon=QSystemTrayIcon.MessageIcon.Information, delay_ms: int = 0
     ) -> None:
         QTimer.singleShot(delay_ms, lambda: self.tray.showMessage(APP_NAME, message, icon, 10_000))
+
+    def _show_toast(self, text: str) -> None:
+        """Short confirmation over the app window that has the focus (if any)."""
+        anchor = QApplication.activeWindow()
+        if anchor is None or not anchor.isVisible():
+            return
+        if self._toast is None:
+            self._toast = Toast()
+        self._toast.show_message(text, anchor)
 
     def _warn_storage_over_limit(self) -> None:
         now = time.monotonic()

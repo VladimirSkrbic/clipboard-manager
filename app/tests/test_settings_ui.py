@@ -58,7 +58,7 @@ def test_dialog_shows_and_returns_values(qtbot):
         "General",
         "History",
         "Appearance",
-        "Privacy && Security",
+        "Privacy && security",
     ]
     assert dialog.autostart_requested()
     assert "3 item(s), 2.0 KB" in dialog.usage_label.text()
@@ -168,3 +168,14 @@ def test_delete_all_data(tmp_path):
     service.shutdown()
     assert not (tmp_path / "a" / DB_NAME).exists()
     assert not (tmp_path / "a" / KEY_NAME).exists()
+
+
+def test_autostart_shortcut_from_before_the_rename_is_replaced(tmp_path):
+    autostart = Autostart(tmp_path)
+    create_shortcut(autostart.legacy_path, r"C:\old\ClipboardManager-0.1.5.exe")
+    autostart.refresh()
+    assert not autostart.legacy_path.exists()
+    assert autostart.is_enabled()
+    assert autostart.path.name == "DCXI ClipboardManager.lnk"
+    autostart.disable()
+    assert not autostart.is_enabled()

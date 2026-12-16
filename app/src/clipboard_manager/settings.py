@@ -18,6 +18,7 @@ RETENTION_CHOICES = ("24h", "7d", "30d", "90d", "never")
 DEFAULT_ACTION_CHOICES = ("copy", "paste")
 THEME_CHOICES = ("system", "light", "dark")
 DENSITY_CHOICES = ("compact", "comfortable")
+TEXT_VIEW_CHOICES = ("formatted", "plain")  # how formatted text is shown in the details
 
 MAX_STORAGE_MB_RANGE = (10, 100_000)
 MAX_ITEM_SIZE_MB_RANGE = (1, 1_000)
@@ -43,6 +44,7 @@ class Settings:
     # Appearance
     theme: str = "system"
     density: str = "comfortable"
+    text_view: str = "formatted"
     # Privacy & Security
     monitoring_paused: bool = False
     excluded_apps: list[str] = field(default_factory=list)
@@ -88,6 +90,8 @@ def _is_valid(name: str, value: Any) -> bool:
         return value in THEME_CHOICES
     if name == "density":
         return value in DENSITY_CHOICES
+    if name == "text_view":
+        return value in TEXT_VIEW_CHOICES
     if name == "excluded_apps":
         return isinstance(value, list) and all(isinstance(v, str) and v for v in value)
     if name == "data_location":

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build Clipboard Manager: lint -> tests -> icon -> PyInstaller (onedir + onefile) -> ZIP.
+    Build DCXI ClipboardManager: lint -> tests -> icon -> PyInstaller (onedir + onefile) -> ZIP.
     Stops on the first failure. The venv and build intermediates live outside OneDrive;
     only the final artifacts go to <repo>\release.
 #>
@@ -31,10 +31,10 @@ if (-not (Test-Path $Python)) { throw "Python venv not found: $Python (see READM
 $initFile = Join-Path $AppDir 'src\clipboard_manager\__init__.py'
 $Version = [regex]::Match((Get-Content $initFile -Raw), '__version__ = "([^"]+)"').Groups[1].Value
 if (-not $Version) { throw "Version not found in $initFile" }
-Write-Host "Building Clipboard Manager $Version" -ForegroundColor Green
+Write-Host "Building DCXI ClipboardManager $Version" -ForegroundColor Green
 
-$exeTarget = Join-Path $Release "ClipboardManager-$Version.exe"
-$zipTarget = Join-Path $Release "ClipboardManager-$Version-portable.zip"
+$exeTarget = Join-Path $Release "DCXI-ClipboardManager-$Version.exe"
+$zipTarget = Join-Path $Release "DCXI-ClipboardManager-$Version-portable.zip"
 if ((Test-Path $exeTarget) -or (Test-Path $zipTarget)) {
     throw "Release $Version already exists. Bump __version__ in $initFile first."
 }
@@ -65,7 +65,7 @@ try {
         & $Python -m PyInstaller --noconfirm --clean --log-level WARN `
             --distpath $distDir --workpath $workDir $Spec
     }
-    $onedir = Join-Path $distDir 'ClipboardManager'
+    $onedir = Join-Path $distDir 'DCXI-ClipboardManager'
     Copy-Item (Join-Path $RepoRoot 'THIRD-PARTY-NOTICES.md') $onedir
     Invoke-Step 'ZIP (portable)' {
         Compress-Archive -Path $onedir -DestinationPath $zipTarget -CompressionLevel Optimal
@@ -76,7 +76,7 @@ try {
         & $Python -m PyInstaller --noconfirm --log-level WARN `
             --distpath $distDir --workpath $workDir $Spec
     }
-    Copy-Item (Join-Path $distDir "ClipboardManager-$Version.exe") $exeTarget
+    Copy-Item (Join-Path $distDir "DCXI-ClipboardManager-$Version.exe") $exeTarget
 }
 finally {
     Remove-Item Env:CM_ONEFILE, Env:CM_BUILD_DIR -ErrorAction SilentlyContinue
@@ -85,11 +85,11 @@ finally {
 }
 
 # Keep only the newest releases.
-$old = Get-ChildItem $Release -Filter 'ClipboardManager-*.exe' |
+# (Also matches the releases from before the rename, named ClipboardManager-<version>.)
+$old = Get-ChildItem $Release -Filter '*ClipboardManager-*.exe' |
     Sort-Object LastWriteTime -Descending | Select-Object -Skip $KeepReleases
 foreach ($file in $old) {
-    $ver = $file.BaseName -replace '^ClipboardManager-', ''
-    foreach ($path in @($file.FullName, (Join-Path $Release "ClipboardManager-$ver-portable.zip"))) {
+    foreach ($path in @($file.FullName, (Join-Path $Release "$($file.BaseName)-portable.zip"))) {
         try { Remove-Item $path -Force -ErrorAction Stop } catch { Write-Warning "Could not delete $path (still running?)" }
     }
 }

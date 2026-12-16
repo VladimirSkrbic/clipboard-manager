@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent,
+    QColor,
     QCursor,
     QGuiApplication,
+    QIcon,
     QKeyEvent,
     QKeySequence,
+    QPainter,
+    QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -22,7 +26,6 @@ from PySide6.QtWidgets import (
     QListView,
     QMainWindow,
     QMenu,
-    QPushButton,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
@@ -32,6 +35,8 @@ from PySide6.QtWidgets import (
 from clipboard_manager import APP_NAME
 from clipboard_manager.actions import AppActions
 from clipboard_manager.store import ItemSummary
+from clipboard_manager.theme import SUCCESS, refresh_app_stylesheet
+from clipboard_manager.ui import icons
 from clipboard_manager.ui.history_view import (
     FILTER_ALL,
     FILTERS,
@@ -39,12 +44,6 @@ from clipboard_manager.ui.history_view import (
     HistoryModel,
     filter_items,
 )
-
-FILTER_CHIP_STYLE = """
-QPushButton { border: none; border-radius: 12px; padding: 4px 12px; }
-QPushButton:hover:!checked { background: rgba(128, 128, 128, 40); }
-QPushButton:checked { background: palette(highlight); color: palette(highlighted-text); }
-"""
 
 NAVIGATION_KEYS = {
     Qt.Key.Key_Up,
@@ -54,13 +53,47 @@ NAVIGATION_KEYS = {
 }
 
 
-class StatusIndicator(QLabel):
+PAUSED_COLOR = QColor(245, 158, 11)
+THEME_EVENTS = {
+    QEvent.Type.PaletteChange,
+    QEvent.Type.ApplicationPaletteChange,
+    QEvent.Type.ThemeChange,
+    QEvent.Type.StyleChange,
+}
+
+
+def _dot(color: QColor) -> QIcon:
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    p.drawEllipse(QRectF(8, 8, 16, 16))
+    p.end()
+    return QIcon(pixmap)
+
+
+class StatusIndicator(QToolButton):
+    """Pill in the header: monitoring state; a click pauses or resumes."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("Status")
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setIconSize(QSize(10, 10))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.paused = False
+        self.set_paused(False)
+
     def set_paused(self, paused: bool) -> None:
-        color = "#F59E0B" if paused else "#16A34A"
-        text = "Paused" if paused else "Monitoring"
-        self.setText(f'<span style="color:{color}">●</span> {text}')
+        self.paused = paused
+        self.setIcon(_dot(PAUSED_COLOR if paused else SUCCESS))
+        self.setText("Paused" if paused else "Monitoring")
         self.setToolTip(
-            "Clipboard monitoring is paused" if paused else "Clipboard monitoring is active"
+            "Clipboard monitoring is paused. Click to resume."
+            if paused
+            else "Clipboard monitoring is on. Click to pause."
         )
 
 
@@ -74,14 +107,14 @@ class _HoverTracker(QObject):
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt API)
         if event.type() == QEvent.Type.MouseMove:
-            row = self._view.indexAt(event.position().toPoint()).row()
-            self._set(row)
+            pos = event.position().toPoint()
+            self._set(self._view.indexAt(pos).row(), pos)
         elif event.type() == QEvent.Type.Leave:
-            self._set(-1)
+            self._set(-1, QPoint(-1, -1))
         return False
 
-    def _set(self, row: int) -> None:
-        self._delegate.set_hover_row(row)
+    def _set(self, row: int, pos: QPoint) -> None:
+        self._delegate.set_hover(row, pos)
         self._view.viewport().update()
 
 
@@ -95,64 +128,83 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(460, 620)
+        self.resize(480, 640)
         self._build_menus(actions)
         self._all_items: list[ItemSummary] = []
         self.minimize_to_tray = True
         self._search_text: Callable[[ItemSummary], str] = lambda item: item.preview.casefold()
 
+        self._actions = actions
+        self._restyle_pending = False
+
         central = QWidget(self)
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(10, 8, 10, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-        # Header: title, monitoring indicator, settings
-        header = QHBoxLayout()
+        # Header: title, monitoring status, settings
+        header = QWidget()
+        header.setObjectName("Header")
+        header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 8, 8, 8)
+        header_layout.setSpacing(6)
         title = QLabel(APP_NAME)
-        title.setStyleSheet("font-weight: 600; font-size: 11pt;")
+        title.setObjectName("AppTitle")
         self.status = StatusIndicator()
+        self.status.clicked.connect(self._toggle_paused)
         self.settings_button = QToolButton()
-        self.settings_button.setDefaultAction(actions.settings)
-        self.settings_button.setText("Settings")
-        self.settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        header.addWidget(title)
-        header.addStretch(1)
-        header.addWidget(self.status)
-        header.addWidget(self.settings_button)
-        layout.addLayout(header)
+        self.settings_button.setToolTip("Settings")
+        self.settings_button.setAccessibleName("Settings")
+        self.settings_button.setIconSize(QSize(18, 18))
+        self.settings_button.clicked.connect(actions.settings.trigger)
+        header_layout.addWidget(title)
+        header_layout.addStretch(1)
+        header_layout.addWidget(self.status)
+        header_layout.addWidget(self.settings_button)
+        layout.addWidget(header)
 
+        # Search and filters
+        controls = QWidget()
+        controls_layout = QVBoxLayout(controls)
+        controls_layout.setContentsMargins(12, 10, 12, 8)
+        controls_layout.setSpacing(8)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search (Ctrl+F)")
         self.search.setClearButtonEnabled(True)
+        self._search_icon = self.search.addAction(
+            icons.icon("search"), QLineEdit.ActionPosition.LeadingPosition
+        )
         self.search.textChanged.connect(self.apply_filter)
         self.search.installEventFilter(self)
-        layout.addWidget(self.search)
+        controls_layout.addWidget(self.search)
 
-        # Filters
         filters = QHBoxLayout()
-        filters.setSpacing(4)
+        filters.setSpacing(6)
         self.filter_group = QButtonGroup(self)
         self.filter_group.setExclusive(True)
         self._filter_keys: dict[int, str] = {}
         for index, (label, key) in enumerate(FILTERS):
-            button = QPushButton(label)
+            button = QToolButton()
+            button.setObjectName("Chip")
+            button.setText(label)
             button.setCheckable(True)
-            button.setFlat(True)
             button.setChecked(key == FILTER_ALL)
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             self.filter_group.addButton(button, index)
             self._filter_keys[index] = key
             filters.addWidget(button)
         filters.addStretch(1)
-        for button in self.filter_group.buttons():
-            button.setStyleSheet(FILTER_CHIP_STYLE)
         self.filter_group.idClicked.connect(lambda _id: self.apply_filter())
-        layout.addLayout(filters)
+        controls_layout.addLayout(filters)
+        layout.addWidget(controls)
 
         # List
         self.model = HistoryModel(thumbnail_loader)
         self.list = QListView()
+        self.list.setObjectName("History")
         self.list.setModel(self.model)
+        self.list.setSpacing(0)
         self.delegate = HistoryDelegate(self.model, self.list)
         self.list.setItemDelegate(self.delegate)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -168,9 +220,10 @@ class MainWindow(QMainWindow):
         self.delegate.button_clicked.connect(self._on_row_button)
 
         self.empty_hint = QLabel()
+        self.empty_hint.setObjectName("EmptyState")
+        self.empty_hint.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_hint.setWordWrap(True)
-        self.empty_hint.setStyleSheet("color: palette(placeholder-text);")
         self.stack = QStackedWidget()
         self.stack.addWidget(self.empty_hint)
         self.stack.addWidget(self.list)
@@ -184,6 +237,7 @@ class MainWindow(QMainWindow):
         self._clock = QTimer(self)
         self._clock.setInterval(30_000)
         self._clock.timeout.connect(self.list.viewport().update)
+        self._update_icons()
         self.apply_filter()
 
     # Menus -----------------------------------------------------------------------
@@ -191,7 +245,7 @@ class MainWindow(QMainWindow):
     def _build_menus(self, actions: AppActions) -> None:
         bar = self.menuBar()
         file_menu = bar.addMenu("&File")
-        close_action = file_menu.addAction("Close Window")
+        close_action = file_menu.addAction("Close window")
         close_action.triggered.connect(self.hide)
         file_menu.addSeparator()
         file_menu.addAction(actions.exit)
@@ -339,8 +393,8 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         entries = [("Copy", "copy"), ("Paste", "paste")]
         if item.kind != "image" and item.has_formatting:
-            entries.append(("Copy as Plain Text", "copy_plain"))
-        entries.append(("Open Details", "details"))
+            entries.append(("Copy as plain text", "copy_plain"))
+        entries.append(("Open details", "details"))
         for label, action in entries:
             menu.addAction(label, lambda a=action: self.action_requested.emit(item.id, a))
         menu.addSeparator()
@@ -357,6 +411,26 @@ class MainWindow(QMainWindow):
 
     def set_paused(self, paused: bool) -> None:
         self.status.set_paused(paused)
+
+    def _toggle_paused(self) -> None:
+        if self.status.paused:
+            self._actions.resume_monitoring.trigger()
+        else:
+            self._actions.pause_monitoring.trigger()
+
+    # Theme -------------------------------------------------------------------------
+
+    def _update_icons(self) -> None:
+        self.settings_button.setIcon(icons.icon("settings"))
+        self._search_icon.setIcon(icons.icon("search", self.delegate.colors.subtle_text))
+
+    def _restyle(self) -> None:
+        """Follow a theme or accent color change while the app runs."""
+        self._restyle_pending = False
+        refresh_app_stylesheet()
+        self.delegate.refresh_colors()
+        self._update_icons()
+        self.list.viewport().update()
 
     def show_on_cursor_screen(self) -> None:
         """Show the window centred on the monitor where the mouse cursor is."""
@@ -382,6 +456,9 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().changeEvent(event)
+        if event.type() in THEME_EVENTS and not getattr(self, "_restyle_pending", True):
+            self._restyle_pending = True
+            QTimer.singleShot(0, self._restyle)
         if (
             event.type() == QEvent.Type.WindowStateChange
             and self.isMinimized()

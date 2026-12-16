@@ -1,4 +1,4 @@
-# PyInstaller spec for Clipboard Manager.
+# PyInstaller spec for DCXI ClipboardManager.
 # CM_ONEFILE=1 builds the single EXE, otherwise the onedir variant (zipped as portable).
 # CM_BUILD_DIR must point to the build folder that holds app.ico (outside OneDrive).
 import os
@@ -37,11 +37,12 @@ version_file.write_text(
                         StringTable(
                             "040904B0",
                             [
-                                StringStruct("FileDescription", "Clipboard Manager"),
+                                StringStruct("FileDescription", "DCXI ClipboardManager"),
                                 StringStruct("FileVersion", VERSION),
-                                StringStruct("InternalName", "ClipboardManager"),
-                                StringStruct("OriginalFilename", "ClipboardManager.exe"),
-                                StringStruct("ProductName", "Clipboard Manager"),
+                                StringStruct("LegalCopyright", "Vladimir Skrbic"),
+                                StringStruct("InternalName", "DCXI-ClipboardManager"),
+                                StringStruct("OriginalFilename", "DCXI-ClipboardManager.exe"),
+                                StringStruct("ProductName", "DCXI ClipboardManager"),
                                 StringStruct("ProductVersion", VERSION),
                             ],
                         )
@@ -149,7 +150,7 @@ if ONEFILE:
         a.binaries,
         a.datas,
         [],
-        name=f"ClipboardManager-{VERSION}",
+        name=f"DCXI-ClipboardManager-{VERSION}",
         runtime_tmpdir=None,
         **exe_options,
     )
@@ -159,7 +160,7 @@ else:
         a.scripts,
         [],
         exclude_binaries=True,
-        name="ClipboardManager",
+        name="DCXI-ClipboardManager",
         **exe_options,
     )
-    coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="ClipboardManager")
+    coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="DCXI-ClipboardManager")

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Clipboard Manager is a single-process Python 3.13 application with a Qt 6 Widgets UI
+DCXI ClipboardManager is a single-process Python 3.13 application with a Qt 6 Widgets UI
 (PySide6-Essentials). Win32 functionality is accessed through `ctypes` (no pywin32). It is
 packaged with PyInstaller as a single EXE and as a portable ZIP.
 
@@ -35,10 +35,13 @@ packaged with PyInstaller as a single EXE and as a portable ZIP.
 | `controller.py` | Wires tray, window, hotkey, settings; owns app state | done (phase 1) |
 | `actions.py` | Shared `QAction`s used by both tray menu and window menus | done |
 | `settings.py` | Settings dataclass, JSON load with per-field validation, atomic save | done |
-| `paths.py` | Locations under `%LOCALAPPDATA%\Clipboard Manager` | done |
+| `paths.py` | Locations under `%LOCALAPPDATA%\DCXI ClipboardManager` | done |
 | `logging_setup.py` | Rotating log (1 MB x 5); never logs clipboard content | done |
 | `errors.py` | Unhandled exceptions → log + dialog pointing to the log | done |
-| `icons.py` | Icons drawn with QPainter; ICO writer used by the build | done |
+| `icons.py` | App and tray icon drawn with QPainter; ICO writer used by the build | done |
+| `theme.py` | Colors derived from the system palette; styles for app-specific widgets (by objectName) | done |
+| `ui/icons.py` | Line icons drawn in code (24 px grid, 1.6 px stroke), tinted with the theme's text color | done |
+| `ui/toast.py` | Short "Copied" message over the window, without taking the focus | done |
 | `win32/api.py` | ctypes declarations | done |
 | `win32/single_instance.py` | Named mutex `Local\ClipboardManager.SingleInstance`; wakes the running instance | done |
 | `win32/hotkey.py` | Shortcut parsing, `RegisterHotKey` | done |
@@ -50,13 +53,13 @@ packaged with PyInstaller as a single EXE and as a portable ZIP.
 | `imaging.py` | DIB ↔ QImage (alpha aware), PNG, thumbnails | done |
 | `store.py` | Encrypted SQLite store, dedup, limits, clear | done |
 | `history.py` | Worker thread for conversion and storage; copy back to the clipboard | done |
-| `ui/history_view.py` | List model, filtering + search, row delegate with buttons | done |
+| `ui/history_view.py` | List model, filtering + search, card delegate with buttons | done |
 | `ui/detail_dialogs.py` | Text and image detail views | done |
 | `win32/input.py` | Paste mode: previous window, UIPI check, `SendInput` Ctrl+V | done |
 | `win32/shortcut.py` | `.lnk` files via `IShellLinkW` (COM through ctypes); autostart shortcut in the Startup folder | done |
 | `win32/processes.py` | Running programs with windows (for excluded applications) | done |
-| `ui/settings_dialog.py` | Settings: General, History, Appearance, Privacy & Security | done |
-| `appearance.py` | Theme via `QStyleHints.setColorScheme`; Fusion for dark mode on Windows 10 | done |
+| `ui/settings_dialog.py` | Settings: General, History, Appearance, Privacy & security | done |
+| `appearance.py` | Theme via `QStyleHints.setColorScheme` on the native windows11 style; Fusion only for dark mode on Windows 10 | done |
 
 ## Key decisions
 
@@ -152,18 +155,28 @@ Qt 6 makes the process per-monitor DPI aware (v2) at start-up.
 ### Files
 | Path | Content |
 |---|---|
-| `%LOCALAPPDATA%\Clipboard Manager\settings.json` | Settings |
-| `%LOCALAPPDATA%\Clipboard Manager\logs\` | Rotating log |
-| `%LOCALAPPDATA%\Clipboard Manager\data\` | History database (default location) |
+| `%LOCALAPPDATA%\DCXI ClipboardManager\settings.json` | Settings |
+| `%LOCALAPPDATA%\DCXI ClipboardManager\logs\` | Rotating log |
+| `%LOCALAPPDATA%\DCXI ClipboardManager\data\` | History database (default location) |
 
 The data folder can be changed in Settings; the files are moved on the worker thread while
-nothing else uses the store, and moved back if anything fails. "Remove All App Data"
+nothing else uses the store, and moved back if anything fails. "Remove all app data"
 deletes the store files, the settings, the logs and the autostart shortcut.
 
 No registry writes, no services, no network access.
 
+Renamed in 0.1.6 (from "Clipboard Manager"): at start-up the old folder
+`%LOCALAPPDATA%\Clipboard Manager` is renamed to the new one, and an old autostart
+shortcut `Clipboard Manager.lnk` is replaced by one with the new name. Internal
+identifiers (single-instance mutex, window messages, clipboard marker format, DPAPI key
+entropy) keep the name `ClipboardManager`, so the existing encrypted history stays
+readable.
+
+The formatted text view (`QTextBrowser`) loads no resources: images, links and file
+references inside the HTML are ignored.
+
 ### Autostart
-Optional and only when the user enables it: a shortcut `Clipboard Manager.lnk` in the
+Optional and only when the user enables it: a shortcut `DCXI ClipboardManager.lnk` in the
 user's Startup folder (`FOLDERID_Startup`). Because every version has its own EXE name,
 the app updates an existing shortcut to the running EXE at start-up.
 

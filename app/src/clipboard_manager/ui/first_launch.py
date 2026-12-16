@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -22,7 +23,9 @@ def _section(title: str, text: str) -> QWidget:
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(2)
     heading = QLabel(title)
-    heading.setStyleSheet("font-weight: 600;")
+    font = heading.font()
+    font.setWeight(QFont.Weight.DemiBold)
+    heading.setFont(font)
     body = QLabel(text)
     body.setWordWrap(True)
     body.setTextFormat(Qt.TextFormat.RichText)
@@ -38,11 +41,11 @@ class FirstLaunchDialog(QDialog):
         self.setMinimumWidth(520)
 
         title = QLabel(f"Welcome to {APP_NAME}")
-        title.setStyleSheet("font-size: 14pt; font-weight: 600;")
+        title.setObjectName("AppTitle")
 
         what = _section(
             "What it does",
-            "Clipboard Manager runs in the background and keeps a history of what you copy: "
+            f"{APP_NAME} runs in the background and keeps a history of what you copy: "
             "text, links, formatted text and images. Find an item again and copy or paste "
             "it with one click. Pinned items are kept until you remove them.",
         )
@@ -77,6 +80,7 @@ class FirstLaunchDialog(QDialog):
         exit_button = QPushButton("Exit")
         exit_button.clicked.connect(self.reject)
         start_button = QPushButton("Start")
+        start_button.setObjectName("primary")
         start_button.setDefault(True)
         start_button.clicked.connect(self.accept)
         buttons = QHBoxLayout()

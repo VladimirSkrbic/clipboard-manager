@@ -13,7 +13,15 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from clipboard_manager import imaging
-from clipboard_manager.capture import FMT_CSV, FMT_HTML, FMT_PNG, FMT_RTF, FMT_TEXT, build_item
+from clipboard_manager.capture import (
+    FMT_CSV,
+    FMT_HTML,
+    FMT_PNG,
+    FMT_RTF,
+    FMT_TEXT,
+    build_item,
+    cf_html_document,
+)
 from clipboard_manager.settings import Settings
 from clipboard_manager.store import DB_NAME, KEY_NAME, HistoryStore, ItemSummary, LimitResult
 from clipboard_manager.win32 import clipboard
@@ -216,6 +224,10 @@ class HistoryService(QObject):
 
     def get_text(self, item_id: int) -> str | None:
         return self.store.get_text(item_id)
+
+    def get_html(self, item_id: int) -> str | None:
+        """The formatted (HTML) version of a text item, if it was saved."""
+        return cf_html_document(self.store.get_formats(item_id).get(FMT_HTML, b""))
 
     def get_png(self, item_id: int) -> bytes | None:
         return self.store.get_formats(item_id).get(FMT_PNG)

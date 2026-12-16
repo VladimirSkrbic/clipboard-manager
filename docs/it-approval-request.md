@@ -1,20 +1,20 @@
-# IT approval request – Clipboard Manager
+# IT approval request – DCXI ClipboardManager
 
 ## Purpose
-Clipboard Manager keeps a local history of copied text, formatted text and images so that
+DCXI ClipboardManager keeps a local history of copied text, formatted text and images so that
 users can find and reuse earlier clipboard content.
 
 ## Technical profile
 | Item | Value |
 |---|---|
-| Distribution | Single portable EXE (`ClipboardManager-<version>.exe`); alternative portable ZIP |
+| Distribution | Single portable EXE (`DCXI-ClipboardManager-<version>.exe`); alternative portable ZIP |
 | Installation | None; no installer, no MSI |
 | Privileges | Standard user; manifest `asInvoker`; no UAC prompt |
 | Services / drivers | None |
 | Registry | No writes |
 | Network | None; the app does not open network connections |
 | Autostart | Optional; only a shortcut in the user's `shell:startup` folder, created with the user's consent |
-| Files written | `%LOCALAPPDATA%\Clipboard Manager\` (settings, logs, encrypted history) |
+| Files written | `%LOCALAPPDATA%\DCXI ClipboardManager\` (settings, logs, encrypted history) |
 | Runtime | Bundled (Python 3.13, Qt 6); nothing to install |
 | Single EXE behaviour | Unpacks its libraries to `%TEMP%\_MEI*` at start and removes them on exit |
 | Windows APIs used | Clipboard format listener, `RegisterHotKey`, named mutex, `SendInput` (paste into the previous window on user request), DPAPI and CNG for encryption |

@@ -1,4 +1,4 @@
-"""History list: filtering, list model and the row delegate (preview, type icon, time,
+"""History list: filtering, list model and the card delegate (preview, type icon, time,
 source, and Details / Copy / Pin / Delete buttons)."""
 
 from __future__ import annotations
@@ -11,15 +11,28 @@ from PySide6.QtCore import (
     QAbstractListModel,
     QEvent,
     QModelIndex,
+    QPoint,
     QRect,
+    QRectF,
     QSize,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPalette, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolTip
 
 from clipboard_manager.store import ItemSummary
+from clipboard_manager.theme import DANGER, Colors, colors
+from clipboard_manager.ui import icons
 
 FILTER_ALL = "all"
 FILTER_TEXT = "text"
@@ -36,16 +49,7 @@ FILTERS = (
 
 ITEM_ROLE = Qt.ItemDataRole.UserRole + 1
 
-ICON_FONT_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
-GLYPH_TEXT = ""
-GLYPH_LINK = ""
-GLYPH_IMAGE = ""
-GLYPH_COPY = ""
-GLYPH_PIN = ""
-GLYPH_UNPIN = ""
-GLYPH_DELETE = ""
-GLYPH_DETAILS = ""
-KIND_GLYPHS = {"text": GLYPH_TEXT, "link": GLYPH_LINK, "image": GLYPH_IMAGE}
+KIND_ICONS = {"text": "text", "link": "link", "image": "image"}
 KIND_LABELS = {"text": "Text", "link": "Link", "image": "Image"}
 
 PREVIEW_CHARS = 300
@@ -165,54 +169,63 @@ class HistoryModel(QAbstractListModel):
 @dataclass
 class RowButton:
     action: str
-    glyph: str
+    icon: str
     tooltip: str
     rect: QRect
 
 
 class HistoryDelegate(QStyledItemDelegate):
-    """Paints a row and handles clicks on its buttons."""
+    """Paints an item as a card and handles clicks on its buttons."""
 
     button_clicked = Signal(int, str)  # item id, action
 
     BUTTON_SIZE = 28
     ICON_BOX = 40
+    CARD_MARGIN_X = 10
+    CARD_MARGIN_Y = 3
+    RADIUS = 8
 
     def __init__(self, model: HistoryModel, parent=None) -> None:
         super().__init__(parent)
         self._model = model
         self.compact = False
         self._hover_row = -1
-        self._icon_font = QFont()
-        self._icon_font.setFamilies(ICON_FONT_FAMILIES)
+        self._hover_pos = QPoint(-1, -1)
+        self.colors: Colors = colors()
 
-    def set_hover_row(self, row: int) -> None:
+    def refresh_colors(self) -> None:
+        self.colors = colors()
+
+    def set_hover(self, row: int, pos: QPoint) -> None:
         self._hover_row = row
+        self._hover_pos = pos
 
     def row_height(self) -> int:
-        return 40 if self.compact else 58
+        return 46 if self.compact else 66
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 (Qt API)
         return QSize(0, self.row_height())  # the view gives each row its full width
 
+    def card_rect(self, rect: QRect) -> QRect:
+        return rect.adjusted(
+            self.CARD_MARGIN_X, self.CARD_MARGIN_Y, -self.CARD_MARGIN_X, -self.CARD_MARGIN_Y
+        )
+
     def buttons(self, item: ItemSummary, rect: QRect) -> list[RowButton]:
         specs = [
-            ("details", GLYPH_DETAILS, "Details"),
-            ("copy", GLYPH_COPY, "Copy"),
-            (
-                "unpin" if item.pinned else "pin",
-                GLYPH_UNPIN if item.pinned else GLYPH_PIN,
-                "Unpin" if item.pinned else "Pin",
-            ),
-            ("delete", GLYPH_DELETE, "Delete"),
+            ("details", "details", "Details"),
+            ("copy", "copy", "Copy"),
+            ("unpin", "unpin", "Unpin") if item.pinned else ("pin", "pin", "Pin"),
+            ("delete", "delete", "Delete"),
         ]
+        card = self.card_rect(rect)
         size = self.BUTTON_SIZE
-        top = rect.top() + (rect.height() - size) // 2
-        right = rect.right() - 6
+        top = card.top() + (card.height() - size) // 2
+        right = card.right() - 6
         result = []
-        for action, glyph, tooltip in reversed(specs):
+        for action, icon_name, tooltip in reversed(specs):
             result.insert(
-                0, RowButton(action, glyph, tooltip, QRect(right - size, top, size, size))
+                0, RowButton(action, icon_name, tooltip, QRect(right - size, top, size, size))
             )
             right -= size + 2
         return result
@@ -224,32 +237,39 @@ class HistoryDelegate(QStyledItemDelegate):
         item: ItemSummary | None = index.data(ITEM_ROLE)
         if item is None:
             return
+        c = self.colors
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        palette: QPalette = option.palette
-        rect = option.rect
+        card = self.card_rect(option.rect)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = index.row() == self._hover_row
 
+        # Card: surface, hover tint, selection = accent border on a soft accent fill
+        body = QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setPen(QPen(c.border, 1))
+        painter.setBrush(c.surface)
+        painter.drawRoundedRect(body, self.RADIUS, self.RADIUS)
         if selected:
-            painter.fillRect(rect, palette.color(QPalette.ColorRole.Highlight))
+            painter.setBrush(c.accent_soft)
+            painter.setPen(QPen(c.accent, 2))
+            painter.drawRoundedRect(
+                QRectF(card).adjusted(1, 1, -1, -1), self.RADIUS - 0.5, self.RADIUS - 0.5
+            )
         elif hovered:
-            hover = QColor(palette.color(QPalette.ColorRole.Highlight))
-            hover.setAlpha(40)
-            painter.fillRect(rect, hover)
-        text_color = palette.color(
-            QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
-        )
-        muted = QColor(text_color)
-        muted.setAlpha(150)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(c.hover)
+            painter.drawRoundedRect(body, self.RADIUS, self.RADIUS)
 
-        # Type icon or thumbnail
-        box_size = 28 if self.compact else self.ICON_BOX
+        # Type icon or thumbnail on a small tile
+        box_size = 30 if self.compact else self.ICON_BOX
         box = QRect(
-            rect.left() + 8, rect.top() + (rect.height() - box_size) // 2, box_size, box_size
+            card.left() + 8, card.top() + (card.height() - box_size) // 2, box_size, box_size
         )
         pixmap = self._model.thumbnail(item) if item.kind == "image" else None
         if pixmap is not None:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(c.canvas)
+            painter.drawRoundedRect(QRectF(box), 6, 6)
             scaled = pixmap.scaled(
                 box.size() * pixmap.devicePixelRatio(),
                 Qt.AspectRatioMode.KeepAspectRatio,
@@ -257,69 +277,84 @@ class HistoryDelegate(QStyledItemDelegate):
             )
             target = QRect(0, 0, int(scaled.width()), int(scaled.height()))
             target.moveCenter(box.center())
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(box), 6, 6)
+            painter.setClipPath(clip)
             painter.drawPixmap(target, scaled)
+            painter.setClipping(False)
         else:
-            painter.setFont(self._icon_font)
-            font = painter.font()
-            font.setPixelSize(16 if self.compact else 18)
-            painter.setFont(font)
-            painter.setPen(muted)
-            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, KIND_GLYPHS.get(item.kind, "?"))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(c.hover)
+            painter.drawRoundedRect(QRectF(box), 6, 6)
+            glyph = 16 if self.compact else 20
+            icon_rect = QRect(0, 0, glyph, glyph)
+            icon_rect.moveCenter(box.center())
+            icons.icon(KIND_ICONS.get(item.kind, "text"), c.subtle_text).paint(painter, icon_rect)
 
         # Buttons (on hover / selection); a pinned item always shows its pin
         show_buttons = self._show_buttons(option, index.row())
-        buttons = self.buttons(item, rect)
-        text_right = (buttons[0].rect.left() - 6) if show_buttons else rect.right() - 8
+        buttons = self.buttons(item, option.rect)
+        text_right = (buttons[0].rect.left() - 6) if show_buttons else card.right() - 10
         if show_buttons:
             for button in buttons:
-                self._paint_glyph(painter, button.rect, button.glyph, text_color)
+                self._paint_button(painter, button)
         elif item.pinned:
             pin_rect = buttons[2].rect
-            self._paint_glyph(painter, pin_rect, GLYPH_PIN, palette.color(QPalette.ColorRole.Link))
+            self._paint_icon(painter, pin_rect, "pin", c.accent)
             text_right = pin_rect.left() - 6
 
-        # Texts
-        left = box.right() + 10
+        # Texts: preview (semibold) and details (subtle)
+        left = box.right() + 12
         width = max(10, text_right - left)
-        base_font = QFont(option.font)
-        painter.setFont(base_font)
-        fm = QFontMetrics(base_font)
+        title_font = QFont(option.font)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        fm = QFontMetrics(title_font)
         preview = fm.elidedText(
             index.data(Qt.ItemDataRole.DisplayRole) or " ", Qt.TextElideMode.ElideRight, width
         )
+        painter.setFont(title_font)
+        painter.setPen(c.text)
         if self.compact:
-            painter.setPen(text_color)
             painter.drawText(
-                QRect(left, rect.top(), width, rect.height()),
+                QRect(left, card.top(), width, card.height()),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 preview,
             )
         else:
-            small = QFont(base_font)
-            small.setPointSizeF(max(6.0, base_font.pointSizeF() - 1))
+            small = QFont(option.font)
+            small.setPointSizeF(max(6.0, option.font.pointSizeF() - 1))
             sfm = QFontMetrics(small)
-            total = fm.height() + 2 + sfm.height()
-            top = rect.top() + (rect.height() - total) // 2
-            painter.setPen(text_color)
+            total = fm.height() + 3 + sfm.height()
+            top = card.top() + (card.height() - total) // 2
             painter.drawText(
                 QRect(left, top, width, fm.height()), Qt.AlignmentFlag.AlignLeft, preview
             )
             painter.setFont(small)
-            painter.setPen(muted)
+            painter.setPen(c.subtle_text)
             details = sfm.elidedText(detail_line(item), Qt.TextElideMode.ElideRight, width)
             painter.drawText(
-                QRect(left, top + fm.height() + 2, width, sfm.height()),
+                QRect(left, top + fm.height() + 3, width, sfm.height()),
                 Qt.AlignmentFlag.AlignLeft,
                 details,
             )
         painter.restore()
 
-    def _paint_glyph(self, painter: QPainter, rect: QRect, glyph: str, color: QColor) -> None:
-        font = QFont(self._icon_font)
-        font.setPixelSize(14)
-        painter.setFont(font)
-        painter.setPen(color)
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, glyph)
+    def _paint_button(self, painter: QPainter, button: RowButton) -> None:
+        c = self.colors
+        color = c.text
+        if button.rect.contains(self._hover_pos):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(c.hover)
+            painter.drawRoundedRect(QRectF(button.rect), 6, 6)
+            if button.action == "delete":
+                color = DANGER
+        self._paint_icon(painter, button.rect, button.icon, color)
+
+    @staticmethod
+    def _paint_icon(painter: QPainter, rect: QRect, name: str, color: QColor) -> None:
+        target = QRect(0, 0, 16, 16)
+        target.moveCenter(rect.center())
+        icons.icon(name, color).paint(painter, target)
 
     def button_at(self, item: ItemSummary, rect: QRect, pos) -> RowButton | None:
         for button in self.buttons(item, rect):

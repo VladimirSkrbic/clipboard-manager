@@ -1,7 +1,7 @@
-# Clipboard Manager – User guide
+# DCXI ClipboardManager – User guide
 
 ## Starting
-Double-click `ClipboardManager-<version>.exe`. Nothing is installed. The app starts in the
+Double-click `DCXI-ClipboardManager-<version>.exe`. Nothing is installed. The app starts in the
 background and shows an icon in the system tray (notification area). If the icon is not
 visible, open the hidden-icons arrow next to the clock.
 
@@ -16,7 +16,7 @@ closes the app.
 ## Opening the history
 - Press **Ctrl+Alt+V** anywhere, or
 - click the tray icon, or
-- right-click the tray icon and choose **Open Clipboard History**.
+- right-click the tray icon and choose **Open clipboard history**.
 
 Press **Escape** to close the window. Closing the window does not stop the app.
 
@@ -38,7 +38,7 @@ not recorded.
 - Each row shows a preview (thumbnail for images), the time it was copied and the source
   application when known. Point at a row to see its buttons:
   **Details**, **Copy**, **Pin / Unpin**, **Delete**. Right-click a row for the same
-  commands plus **Paste** and **Copy as Plain Text**.
+  commands plus **Paste** and **Copy as plain text**.
 - **Double-click** a row to open its details (full text, or a larger view of an image).
 - **Enter** runs the default action for the selected item (Settings > General):
   - **Copy:** the item goes back to the clipboard; paste it yourself with Ctrl+V.
@@ -51,10 +51,14 @@ not recorded.
 
 ### Details
 - **Text:** the full content; select any part and copy it with Ctrl+C or
-  **Copy Selection**, copy the whole item (**Copy**), or **Copy as Plain Text** without
+  **Copy selection**, copy the whole item (**Copy**), or **Copy as plain text** without
   formatting. Copying from here does not create a new history item.
+- **Formatted / Plain text:** for formatted text (for example from Word, Outlook, Excel or
+  a browser) switch between the formatted view and the plain text. The choice is
+  remembered for the next item. Images and links inside formatted text are not loaded.
+  Content that only has RTF formatting is shown as plain text.
 - **Images:** a larger view with zoom (buttons, Ctrl+mouse wheel, Ctrl++ / Ctrl+-),
-  dimensions, **Copy Image** and **Save Image As** (PNG, JPEG, BMP).
+  dimensions, **Copy image** and **Save as** (PNG, JPEG, BMP).
 
 ### Pinned items
 Pinned items are never deleted automatically (by age, count or size limits). They can be
@@ -63,9 +67,9 @@ unpinned or deleted manually; deleting a pinned item asks for confirmation.
 ## Tray menu
 | Item | What it does |
 |---|---|
-| Open Clipboard History | Opens the history window |
-| Pause / Resume Clipboard Monitoring | Stops or restarts recording what you copy |
-| Clear History | Deletes all items except pinned ones |
+| Open clipboard history | Opens the history window |
+| Pause / Resume clipboard monitoring | Stops or restarts recording what you copy |
+| Clear history | Deletes all items except pinned ones |
 | Settings | Opens the settings |
 | Exit | Stops the app completely |
 
@@ -92,8 +96,8 @@ Open with the **Settings** button, tray > **Settings** or Tools > **Settings**.
 |---|---|
 | General | Start automatically with Windows; Start minimized; Minimize to system tray; Close window after selecting an item; Default action (Copy or Paste); Global keyboard shortcut |
 | History | Maximum number of saved items (25 to Unlimited); Maximum storage size; Maximum individual item size; Automatic deletion period (24 hours to Never); Remove duplicates; Save text / images / formatted content |
-| Appearance | Light Mode, Dark Mode or Follow Windows Theme; Compact or Comfortable View |
-| Privacy & Security | Pause clipboard monitoring; Excluded applications; Clear history (with or without pinned items); Local data storage location; Remove all app data |
+| Appearance | Light mode, Dark mode or Follow Windows theme; Compact or Comfortable view |
+| Privacy & security | Pause clipboard monitoring; Excluded applications; Clear history (with or without pinned items); Local data storage location; Remove all app data |
 
 - Stricter history limits delete older unpinned items when you press OK; you are asked
   first.
@@ -106,11 +110,11 @@ Open with the **Settings** button, tray > **Settings** or Tools > **Settings**.
   must not already contain a clipboard history.
 
 ## Where the data is stored
-Everything stays on this computer in `%LOCALAPPDATA%\Clipboard Manager`. Nothing is sent
+Everything stays on this computer in `%LOCALAPPDATA%\DCXI ClipboardManager`. Nothing is sent
 over the network.
 
 ## Removing the app
-1. Optional: Settings > Privacy & Security > **Remove All App Data**. This deletes the
+1. Optional: Settings > Privacy & security > **Remove all app data**. This deletes the
    history, settings, logs and the autostart shortcut, and closes the app.
    Otherwise: tray > **Exit**.
 2. Delete the EXE.
@@ -122,4 +126,4 @@ over the network.
 | Nothing is recorded | Check that monitoring is not paused (tray icon grey with an orange badge) and that the program is not in Excluded applications. Some programs mark their content as private; it is not recorded on purpose. |
 | Paste does not work in a program | Programs running as administrator do not accept input from normal programs. The item stays on the clipboard; press Ctrl+V. |
 | The app does not start (company policy) | The EXE may be blocked by AppLocker / WDAC. Ask IT for approval (see the IT approval request). |
-| An error message appears | Details are in the log: `%LOCALAPPDATA%\Clipboard Manager\logs`. The log never contains clipboard content. |
+| An error message appears | Details are in the log: `%LOCALAPPDATA%\DCXI ClipboardManager\logs`. The log never contains clipboard content. |

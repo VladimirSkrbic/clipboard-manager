@@ -66,7 +66,7 @@ class SettingsContext:
 def _hint(text: str) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(True)
-    label.setStyleSheet("color: palette(placeholder-text);")
+    label.setObjectName("Hint")
     return label
 
 
@@ -95,7 +95,7 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(self._general_tab(settings), "General")
         self.tabs.addTab(self._history_tab(settings), "History")
         self.tabs.addTab(self._appearance_tab(settings), "Appearance")
-        self.tabs.addTab(self._privacy_tab(settings), "Privacy && Security")
+        self.tabs.addTab(self._privacy_tab(settings), "Privacy && security")
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -207,9 +207,9 @@ class SettingsDialog(QDialog):
         theme_layout = QVBoxLayout(theme_box)
         self.theme_group = QButtonGroup(self)
         for key, label in (
-            ("light", "Light Mode"),
-            ("dark", "Dark Mode"),
-            ("system", "Follow Windows Theme"),
+            ("light", "Light mode"),
+            ("dark", "Dark mode"),
+            ("system", "Follow Windows theme"),
         ):
             radio = QRadioButton(label)
             radio.setProperty("value", key)
@@ -220,7 +220,7 @@ class SettingsDialog(QDialog):
         density_box = QGroupBox("List")
         density_layout = QVBoxLayout(density_box)
         self.density_group = QButtonGroup(self)
-        for key, label in (("compact", "Compact View"), ("comfortable", "Comfortable View")):
+        for key, label in (("compact", "Compact view"), ("comfortable", "Comfortable view")):
             radio = QRadioButton(label)
             radio.setProperty("value", key)
             radio.setChecked(s.density == key)
@@ -267,9 +267,9 @@ class SettingsDialog(QDialog):
 
         clear_box = QGroupBox("Clear history")
         clear_layout = QHBoxLayout(clear_box)
-        clear = QPushButton("Clear History")
+        clear = QPushButton("Clear history")
         clear.clicked.connect(lambda: self._clear(False))
-        clear_all = QPushButton("Clear History Including Pinned Items")
+        clear_all = QPushButton("Clear including pinned items")
         clear_all.clicked.connect(lambda: self._clear(True))
         clear_layout.addWidget(clear)
         clear_layout.addWidget(clear_all)
@@ -282,7 +282,7 @@ class SettingsDialog(QDialog):
         self.location.setReadOnly(True)
         change = QPushButton("Change…")
         change.clicked.connect(self._change_location)
-        default = QPushButton("Use Default")
+        default = QPushButton("Use default")
         default.clicked.connect(lambda: self._set_location(""))
         location_layout.addWidget(self.location, 1)
         location_layout.addWidget(change)
@@ -292,7 +292,7 @@ class SettingsDialog(QDialog):
 
         remove_box = QGroupBox("Remove the app")
         remove_layout = QHBoxLayout(remove_box)
-        remove_all = QPushButton("Remove All App Data…")
+        remove_all = QPushButton("Remove all app data…")
         remove_all.clicked.connect(self._remove_all)
         remove_layout.addWidget(
             _hint("Deletes history, settings, logs and the autostart shortcut, then exits."), 1
@@ -308,7 +308,7 @@ class SettingsDialog(QDialog):
         apps = [a for a in self._context.running_apps() if not self._is_excluded(a)]
         name, ok = QInputDialog.getItem(
             self,
-            "Exclude Application",
+            "Exclude application",
             "Program file name (choose a running program or type one, e.g. KeePass.exe):",
             apps,
             0,
@@ -348,7 +348,7 @@ class SettingsDialog(QDialog):
 
     def _change_location(self) -> None:
         start = self._data_location or str(self._context.default_data_dir)
-        folder = QFileDialog.getExistingDirectory(self, "Choose Data Folder", start)
+        folder = QFileDialog.getExistingDirectory(self, "Choose data folder", start)
         if folder:
             self._set_location(folder)
 

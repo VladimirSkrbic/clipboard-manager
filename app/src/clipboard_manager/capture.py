@@ -49,6 +49,25 @@ class CapturedItem:
         return any(f in self.formats for f in FORMATTED_FORMATS)
 
 
+_CF_HTML_OFFSET = re.compile(rb"^(StartHTML|EndHTML|StartFragment|EndFragment):(-?\d+)\s*$", re.M)
+
+
+def cf_html_document(data: bytes) -> str | None:
+    """The HTML inside a CF_HTML clipboard block (header with byte offsets + HTML)."""
+    if not data:
+        return None
+    header = data[:1024]
+    offsets = {k.decode(): int(v) for k, v in _CF_HTML_OFFSET.findall(header)}
+    for start_key, end_key in (("StartHTML", "EndHTML"), ("StartFragment", "EndFragment")):
+        start, end = offsets.get(start_key, -1), offsets.get(end_key, -1)
+        if 0 <= start < end <= len(data):
+            return data[start:end].decode("utf-8", errors="replace")
+    start = data.find(b"<")
+    if start < 0:
+        return None
+    return data[start:].decode("utf-8", errors="replace")
+
+
 def is_link(text: str) -> bool:
     stripped = text.strip()
     return bool(stripped) and "\n" not in stripped and bool(_URL_RE.match(stripped))

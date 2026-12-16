@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from clipboard_manager import APP_NAME
+from clipboard_manager import APP_NAME, LEGACY_APP_NAME
 
 
 @dataclass(frozen=True)
@@ -15,8 +15,8 @@ class AppPaths:
 
     @classmethod
     def default(cls) -> AppPaths:
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return cls(Path(base) / APP_NAME)
+        base = Path(os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local"))
+        return cls(migrate_legacy_root(base / LEGACY_APP_NAME, base / APP_NAME))
 
     @property
     def settings_file(self) -> Path:
@@ -37,3 +37,15 @@ class AppPaths:
     def ensure(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         self.log_dir.mkdir(parents=True, exist_ok=True)
+
+
+def migrate_legacy_root(legacy: Path, root: Path) -> Path:
+    """Move the files of a version before the rename to the new folder. If the folder
+    cannot be moved (e.g. an old version is still running), the old one is used."""
+    if root.exists() or not legacy.is_dir():
+        return root
+    try:
+        legacy.rename(root)
+    except OSError:
+        return legacy
+    return root

@@ -1,4 +1,4 @@
-# Clipboard Manager
+# DCXI ClipboardManager
 
 A portable Windows 10/11 tray app that keeps a local, encrypted history of everything you
 copy (text, formatted text, images) and lets you find and reuse it. No installation, no
@@ -58,8 +58,8 @@ cd app
 
 The script runs lint, tests, generates the icon, builds with PyInstaller and writes:
 
-- `release/ClipboardManager-<version>.exe` (single EXE)
-- `release/ClipboardManager-<version>-portable.zip` (onedir variant)
+- `release/DCXI-ClipboardManager-<version>.exe` (single EXE)
+- `release/DCXI-ClipboardManager-<version>-portable.zip` (onedir variant)
 
 Build intermediates go to `%USERPROFILE%\dev\clipboard-manager-build` and are deleted at
 the end. Only the newest 3 releases are kept in `release/`.
@@ -70,7 +70,7 @@ Before starting a new build for testing, close the running app (tray > Exit).
 
 - **Versioning:** bump the patch number in `__init__.py` for every build that is handed
   over for testing; a running EXE is locked and each version gets its own file name.
-- **Logs:** `%LOCALAPPDATA%\Clipboard Manager\logs` (rotating, 5 x 1 MB). Never log
+- **Logs:** `%LOCALAPPDATA%\DCXI ClipboardManager\logs` (rotating, 5 x 1 MB). Never log
   clipboard content.
 - **Store schema:** `SCHEMA_VERSION` in `store.py`. A schema change needs a migration
   step in `HistoryStore._open`.

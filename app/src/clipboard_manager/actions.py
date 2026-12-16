@@ -5,16 +5,18 @@ from __future__ import annotations
 from PySide6.QtCore import QObject
 from PySide6.QtGui import QAction
 
+from clipboard_manager import APP_NAME
+
 
 class AppActions(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self.open_history = QAction("Open Clipboard History", self)
-        self.pause_monitoring = QAction("Pause Clipboard Monitoring", self)
-        self.resume_monitoring = QAction("Resume Clipboard Monitoring", self)
-        self.clear_history = QAction("Clear History...", self)
-        self.settings = QAction("Settings...", self)
-        self.about = QAction("About Clipboard Manager", self)
+        self.open_history = QAction("Open clipboard history", self)
+        self.pause_monitoring = QAction("Pause clipboard monitoring", self)
+        self.resume_monitoring = QAction("Resume clipboard monitoring", self)
+        self.clear_history = QAction("Clear history…", self)
+        self.settings = QAction("Settings…", self)
+        self.about = QAction(f"About {APP_NAME}", self)
         self.exit = QAction("Exit", self)
 
     def set_paused(self, paused: bool) -> None:
