@@ -282,22 +282,22 @@ def test_image_detail_zoom(qtbot):
 
 
 def test_delete_selects_the_next_item(window):
-    window.list.setCurrentIndex(window.model.index(1))  # item 2
+    window.select_row(1)  # item 2
     window.set_items([i for i in ITEMS if i.id != 2])
     assert window.current_item().id == 3
-    window.list.setCurrentIndex(window.model.index(2))  # last row, item 4
+    window.select_row(2)  # last row, item 4
     window.set_items([i for i in ITEMS if i.id not in (2, 4)])
     assert window.current_item().id == 3
 
 
 def test_new_item_keeps_selection(window):
-    window.list.setCurrentIndex(window.model.index(2))  # item 3
+    window.select_row(2)  # item 3
     window.set_items([summary(9, preview="new"), *ITEMS])
     assert window.current_item().id == 3
 
 
 def test_search_change_selects_first_match(window):
-    window.list.setCurrentIndex(window.model.index(3))  # item 4
+    window.select_row(3)  # item 4
     window.search.setText("o")  # items 1, 2 and 4 match: item 4 stays selected
     assert window.current_item().id == 4
     window.search.setText("example")  # item 4 is filtered out: the first match is selected

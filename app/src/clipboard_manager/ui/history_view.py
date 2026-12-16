@@ -192,6 +192,8 @@ class HistoryDelegate(QStyledItemDelegate):
         self._hover_row = -1
         self._hover_pos = QPoint(-1, -1)
         self.colors: Colors = colors()
+        # Several items selected: only Delete works on the cards
+        self.multi_selection = False
 
     def refresh_colors(self) -> None:
         self.colors = colors()
@@ -231,7 +233,13 @@ class HistoryDelegate(QStyledItemDelegate):
         return result
 
     def _show_buttons(self, option: QStyleOptionViewItem, row: int) -> bool:
-        return row == self._hover_row or bool(option.state & QStyle.StateFlag.State_Selected)
+        if row == self._hover_row:
+            return True
+        # With several items selected only the hovered card shows its buttons.
+        return not self.multi_selection and bool(option.state & QStyle.StateFlag.State_Selected)
+
+    def button_enabled(self, action: str) -> bool:
+        return not self.multi_selection or action == "delete"
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         item: ItemSummary | None = index.data(ITEM_ROLE)
@@ -342,7 +350,10 @@ class HistoryDelegate(QStyledItemDelegate):
     def _paint_button(self, painter: QPainter, button: RowButton) -> None:
         c = self.colors
         color = c.text
-        if button.rect.contains(self._hover_pos):
+        if not self.button_enabled(button.action):
+            color = QColor(c.text)
+            color.setAlphaF(0.3)
+        elif button.rect.contains(self._hover_pos):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(c.hover)
             painter.drawRoundedRect(QRectF(button.rect), 6, 6)
@@ -380,6 +391,8 @@ class HistoryDelegate(QStyledItemDelegate):
         button = self.button_at(item, option.rect, event.pos())
         if button is not None:
             text = button.tooltip
+            if not self.button_enabled(button.action):
+                text += " (works with one item at a time)"
         else:
             lines = [
                 f"{KIND_LABELS.get(item.kind, item.kind)}, {format_size(item.size)}",

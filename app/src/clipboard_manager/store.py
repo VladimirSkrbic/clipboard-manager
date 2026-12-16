@@ -280,6 +280,12 @@ class HistoryStore:
             self._conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
             self._vacuum()
 
+    def delete_many(self, item_ids: list[int]) -> None:
+        with self._lock:
+            with self._conn:
+                self._delete_ids(list(item_ids))
+            self._vacuum()
+
     def clear(self, include_pinned: bool = False) -> int:
         with self._lock:
             sql = "DELETE FROM items" if include_pinned else "DELETE FROM items WHERE pinned = 0"

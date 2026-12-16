@@ -81,6 +81,7 @@ class AppController(QObject):
         self._list_outdated = True
         self.window.activate_requested.connect(self.activate_item)
         self.window.action_requested.connect(self.item_action)
+        self.window.delete_selection_requested.connect(self.delete_items)
 
         self.tray = QSystemTrayIcon(self._icon_active, self)
         menu = QMenu()
@@ -283,6 +284,27 @@ class AppController(QObject):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self.history.delete(item_id)
+
+    def delete_items(self, item_ids: list[int]) -> None:
+        """Delete several selected items after one confirmation."""
+        if len(item_ids) == 1:
+            self.delete_item(item_ids[0])
+            return
+        pinned = sum(
+            1 for i in item_ids if (item := self._items_by_id.get(i)) is not None and item.pinned
+        )
+        text = f"Delete {len(item_ids)} items?"
+        if pinned:
+            text += f"\n\n{pinned} of them {'is' if pinned == 1 else 'are'} pinned."
+        answer = QMessageBox.question(
+            self._dialog_parent(),
+            APP_NAME,
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.history.delete_many(item_ids)
 
     def open_details(self, item_id: int) -> None:
         item = self._items_by_id.get(item_id)

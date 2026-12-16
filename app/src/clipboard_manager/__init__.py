@@ -1,6 +1,6 @@
 """DCXI ClipboardManager: a portable Windows tray app that keeps a local clipboard history."""
 
-__version__ = "0.1.7"
+__version__ = "0.1.10"
 
 APP_NAME = "DCXI ClipboardManager"
 APP_AUTHOR = "Vladimir Skrbic"

@@ -49,6 +49,15 @@ not recorded.
 - Typing while the list has the focus goes to the search box.
 - After an item is deleted, the next (older) item is selected.
 
+### Several items at once
+- **Select several items:** Ctrl+click adds or removes one item, Shift+click selects a
+  range, **Ctrl+A** selects all visible items (in the list, or in the empty search box).
+  **Esc** goes back to one item.
+- Next to the filters you see how many items are selected. Several items can only be
+  **deleted** together (the delete button there, Del key, the delete button on a selected card or the
+  right-click menu); Copy, Paste and Pin work with one item at a time.
+- Delete asks once for all selected items and says how many of them are pinned.
+
 ### Details
 - **Text:** the full content; select any part and copy it with Ctrl+C or
   **Copy selection**, copy the whole item (**Copy**), or **Copy as plain text** without

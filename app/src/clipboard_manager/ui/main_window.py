@@ -4,7 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QItemSelectionModel,
+    QObject,
+    QPoint,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -122,6 +132,7 @@ class MainWindow(QMainWindow):
     hidden = Signal()
     activate_requested = Signal(int)  # Enter: default action
     action_requested = Signal(int, str)  # copy, paste, copy_plain, details, pin, unpin, delete
+    delete_selection_requested = Signal(list)  # several selected items (ids)
 
     def __init__(
         self, actions: AppActions, thumbnail_loader: Callable[[int], bytes | None] = lambda _i: None
@@ -196,6 +207,36 @@ class MainWindow(QMainWindow):
             filters.addWidget(button)
         filters.addStretch(1)
         self.filter_group.idClicked.connect(lambda _id: self.apply_filter())
+
+        # Shown at the right of the filters while several items are selected (in the same
+        # row, so the list does not move when the selection changes)
+        self.selection_bar = QWidget()
+        self.selection_bar.setObjectName("Toolbar")
+        bar_layout = QHBoxLayout(self.selection_bar)
+        bar_layout.setContentsMargins(0, 0, 0, 0)
+        bar_layout.setSpacing(0)
+        self.selection_label = QLabel()
+        self.selection_label.setObjectName("Meta")
+        bar_layout.addWidget(self.selection_label)
+        bar_layout.addSpacing(4)
+        self._bar_buttons: list[tuple[QToolButton, str]] = []
+        for icon_name, text, action, tooltip in (
+            ("copy", "Copy", "copy", "Copy (works with one item at a time)"),
+            ("delete", "Delete", "delete", "Delete the selected items (Del)"),
+            ("close", "", "clear", "Clear the selection (Esc)"),
+        ):
+            button = QToolButton()
+            button.setText(text)
+            button.setToolTip(tooltip)
+            button.setAccessibleName(text or tooltip)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setIconSize(QSize(16, 16))
+            button.clicked.connect(lambda _c=False, a=action: self._on_bar_action(a))
+            button.setEnabled(action != "copy")
+            bar_layout.addWidget(button)
+            self._bar_buttons.append((button, icon_name))
+        self.selection_bar.hide()
+        filters.addWidget(self.selection_bar)
         controls_layout.addLayout(filters)
         layout.addWidget(controls)
 
@@ -207,7 +248,10 @@ class MainWindow(QMainWindow):
         self.list.setSpacing(0)
         self.delegate = HistoryDelegate(self.model, self.list)
         self.list.setItemDelegate(self.delegate)
-        self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # Ctrl+click, Shift+click and Ctrl+A select several items.
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._restoring_selection = False
+        self.list.selectionModel().selectionChanged.connect(self._on_selection_changed)
         self.list.setUniformItemSizes(True)
         self.list.setMouseTracking(True)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -287,19 +331,35 @@ class MainWindow(QMainWindow):
         current = self.current_item()
         current_id = current.id if current else None
         old_row = self.list.currentIndex().row()
+        selected = self.selected_ids()
         visible = filter_items(
             self._all_items, self.current_filter(), self.search.text(), self._search_text
         )
-        self.model.set_items(visible)
-        row = self.model.row_of(current_id) if current_id is not None else -1
-        if row < 0:
-            row = min(max(old_row, 0), len(visible) - 1) if keep_position else 0
-        if visible:
-            index = self.model.index(row)
-            self.list.setCurrentIndex(index)
-            self.list.scrollTo(index)
-            self.stack.setCurrentWidget(self.list)
-        else:
+        self._restoring_selection = True
+        try:
+            self.model.set_items(visible)
+            # Selected items that are still visible stay selected, in the same order.
+            kept = [i for i in selected if self.model.row_of(i) >= 0]
+            if current_id not in kept:
+                current_id = kept[-1] if kept else None
+            row = self.model.row_of(current_id) if current_id is not None else -1
+            if row < 0:
+                row = min(max(old_row, 0), len(visible) - 1) if keep_position else 0
+            if visible:
+                index = self.model.index(row)
+                self.select_row(row)
+                selection_model = self.list.selectionModel()
+                for item_id in kept:
+                    selection_model.select(
+                        self.model.index(self.model.row_of(item_id)),
+                        QItemSelectionModel.SelectionFlag.Select,
+                    )
+                self.list.scrollTo(index)
+                self.stack.setCurrentWidget(self.list)
+        finally:
+            self._restoring_selection = False
+        self._selection_updated()
+        if not visible:
             if self._all_items:
                 self.empty_hint.setText("No matching items.")
             else:
@@ -309,6 +369,57 @@ class MainWindow(QMainWindow):
     def current_item(self) -> ItemSummary | None:
         index = self.list.currentIndex()
         return self.model.item(index.row()) if index.isValid() else None
+
+    # Selection -----------------------------------------------------------------------
+
+    def selected_ids(self) -> list[int]:
+        """Selected items, in list order."""
+        rows = sorted(index.row() for index in self.list.selectionModel().selectedIndexes())
+        return [item.id for row in rows if (item := self.model.item(row)) is not None]
+
+    def _on_selection_changed(self, _selected, _deselected) -> None:
+        if not self._restoring_selection:
+            self._selection_updated()
+
+    def _selection_updated(self) -> None:
+        ids = self.selected_ids()
+        multi = len(ids) > 1
+        self.delegate.multi_selection = multi
+        self.selection_bar.setVisible(multi)
+        if multi:
+            self.selection_label.setText(f"{len(ids)} selected")
+        self.list.viewport().update()
+
+    def clear_selection(self) -> None:
+        """Keep only the current item selected."""
+        index = self.list.currentIndex()
+        if index.isValid():
+            self.select_row(index.row())
+
+    def select_row(self, row: int) -> None:
+        """Make the row the current and only selected one. (QListView.setCurrentIndex
+        would add to the selection while Ctrl or Shift is held.)"""
+        self.list.selectionModel().setCurrentIndex(
+            self.model.index(row), QItemSelectionModel.SelectionFlag.ClearAndSelect
+        )
+
+    def _on_bar_action(self, action: str) -> None:
+        if action == "clear":
+            self.clear_selection()
+        else:
+            self._request(action)
+
+    def _request(self, action: str) -> None:
+        """Run an action on the current item. With several items selected only Delete is
+        available (it deletes all of them)."""
+        ids = self.selected_ids()
+        if len(ids) > 1:
+            if action == "delete":
+                self.delete_selection_requested.emit(ids)
+        elif action == "activate":
+            self._activate_current()
+        else:
+            self._request_current(action)
 
     def visible_count(self) -> int:
         return self.model.rowCount()
@@ -330,17 +441,21 @@ class MainWindow(QMainWindow):
                 QGuiApplication.sendEvent(self.list, forwarded)
                 return True
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._activate_current()
+                self._request("activate")
                 return True
             if key == Qt.Key.Key_Delete and self.search.cursorPosition() == len(self.search.text()):
-                self._request_current("delete")
+                self._request("delete")
+                return True
+            if event.matches(QKeySequence.StandardKey.SelectAll) and not self.search.text():
+                # Ctrl+A in the empty search box selects all items.
+                self.list.selectAll()
                 return True
         elif obj is self.list:
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._activate_current()
+                self._request("activate")
                 return True
             if key == Qt.Key.Key_Delete:
-                self._request_current("delete")
+                self._request("delete")
                 return True
             text = event.text()
             if (
@@ -357,7 +472,10 @@ class MainWindow(QMainWindow):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt API)
         if event.key() == Qt.Key.Key_Escape:
-            self.hide()
+            if len(self.selected_ids()) > 1:
+                self.clear_selection()
+            else:
+                self.hide()
             return
         super().keyPressEvent(event)
 
@@ -377,11 +495,17 @@ class MainWindow(QMainWindow):
             self.action_requested.emit(item.id, "details")
 
     def _on_row_button(self, item_id: int, action: str) -> None:
+        # With several items selected only Delete works; it deletes all of them.
+        ids = self.selected_ids()
+        if len(ids) > 1 and item_id in ids:
+            if action == "delete":
+                self.delete_selection_requested.emit(ids)
+            return
         # The clicked row becomes the selected one, so that after a delete the selection
         # moves to the next item below it.
         row = self.model.row_of(item_id)
         if row >= 0:
-            self.list.setCurrentIndex(self.model.index(row))
+            self.select_row(row)
         self.action_requested.emit(item_id, action)
 
     def _context_menu(self, pos) -> None:
@@ -389,7 +513,11 @@ class MainWindow(QMainWindow):
         item = self.model.item(index.row()) if index.isValid() else None
         if item is None:
             return
-        self.list.setCurrentIndex(index)
+        ids = self.selected_ids()
+        if len(ids) > 1 and item.id in ids:
+            self._selection_menu(ids, pos)
+            return
+        self.select_row(index.row())
         menu = QMenu(self)
         entries = [("Copy", "copy"), ("Paste", "paste")]
         if item.kind != "image" and item.has_formatting:
@@ -401,6 +529,18 @@ class MainWindow(QMainWindow):
         pin_label, pin_action = ("Unpin", "unpin") if item.pinned else ("Pin", "pin")
         menu.addAction(pin_label, lambda: self.action_requested.emit(item.id, pin_action))
         menu.addAction("Delete", lambda: self.action_requested.emit(item.id, "delete"))
+        menu.addSeparator()
+        menu.addAction("Select all (Ctrl+A)", self.list.selectAll)
+        menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    def _selection_menu(self, ids: list[int], pos) -> None:
+        menu = QMenu(self)
+        menu.addAction(
+            f"Delete {len(ids)} items", lambda: self.delete_selection_requested.emit(ids)
+        )
+        menu.addSeparator()
+        menu.addAction("Select all (Ctrl+A)", self.list.selectAll)
+        menu.addAction("Clear selection (Esc)", self.clear_selection)
         menu.exec(self.list.viewport().mapToGlobal(pos))
 
     # Window ------------------------------------------------------------------------
@@ -422,6 +562,8 @@ class MainWindow(QMainWindow):
 
     def _update_icons(self) -> None:
         self.settings_button.setIcon(icons.icon("settings"))
+        for button, icon_name in self._bar_buttons:
+            button.setIcon(icons.icon(icon_name))
         self._search_icon.setIcon(icons.icon("search", self.delegate.colors.subtle_text))
 
     def _restyle(self) -> None:
@@ -441,7 +583,7 @@ class MainWindow(QMainWindow):
             frame.moveCenter(area.center())
             self.move(frame.topLeft())
             if self.model.rowCount():
-                self.list.setCurrentIndex(self.model.index(0))
+                self.select_row(0)
                 self.list.scrollToTop()
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()

@@ -218,6 +218,12 @@ class HistoryService(QObject):
         self._search_index.pop(item_id, None)
         self.changed.emit()
 
+    def delete_many(self, item_ids: list[int]) -> None:
+        self.store.delete_many(item_ids)
+        for item_id in item_ids:
+            self._search_index.pop(item_id, None)
+        self.changed.emit()
+
     def set_pinned(self, item_id: int, pinned: bool) -> None:
         self.store.set_pinned(item_id, pinned)
         self.changed.emit()
